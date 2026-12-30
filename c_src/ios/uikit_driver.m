@@ -1466,7 +1466,7 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     CGFloat localH = (entry.absH > 0.0 && isfinite(entry.absH)) ? entry.absH : 0.0;
     if (entry.primitive == VITRO_PRIM_TEXT) {
         if (localW > 0.0) {
-            localW += 2.0;
+            localW += 4.0;
         }
         if (localH > 0.0) {
             localH += 2.0;

@@ -279,7 +279,8 @@ defmodule Vitro.Widgets.Advanced do
       |> drop_widget_opts([])
       |> merge_defaults(%{
         align: :center,
-        gap: 0.0
+        gap: 0.0,
+        flex_shrink: 0.0
       })
 
     UI.row(container_opts, children)
@@ -315,7 +316,9 @@ defmodule Vitro.Widgets.Advanced do
   - `:on_prev_month` - event tag or 1-arity callback for previous month button
   - `:on_next_month` - event tag or 1-arity callback for next month button
   - `:on_select` - event tag (emits `{on_select, %Date{}}`) or 1-arity callback
-  - `:cell_size` - day cell square size in points (default `32.0`)
+  - `:cell_width` - day cell width in points (default `36.0`)
+  - `:cell_height` - day cell height in points (default `28.0`)
+  - `:cell_size` - fallback square size when `:cell_width` is not specified
   - `:theme` - `%Vitro.Theme{}` (default `Vitro.Theme.light/0`)
   - `:key` - reconciliation key
   """
@@ -326,8 +329,10 @@ defmodule Vitro.Widgets.Advanced do
     fallback_date = selected_date || Date.utc_today()
     year = Map.get(opts, :year, fallback_date.year)
     month = Map.get(opts, :month, fallback_date.month)
-    cell_size = Map.get(opts, :cell_size, 32.0) * 1.0
-    gap = Theme.space(theme, :xs)
+    cell_width = Map.get(opts, :cell_width, Map.get(opts, :cell_size, 36.0)) * 1.0
+    cell_height = Map.get(opts, :cell_height, 28.0) * 1.0
+    cell_gap = 4.0
+    grid_width = cell_width * 7.0 + cell_gap * 6.0
 
     on_prev = Map.get(opts, :on_prev_month)
     on_next = Map.get(opts, :on_next_month)
@@ -338,15 +343,18 @@ defmodule Vitro.Widgets.Advanced do
     header =
       UI.row(
         [
+          width: grid_width,
           justify: :space_between,
           align: :center,
-          gap: gap
+          gap: cell_gap,
+          flex_shrink: 0.0
         ],
         [
           Widgets.button("<",
             key: :prev_month,
             variant: :ghost,
             theme: theme,
+            flex_shrink: 0.0,
             padding: {Theme.space(theme, :xs), Theme.space(theme, :sm)},
             on_click: resolve_month_nav(on_prev, year, month, -1)
           ),
@@ -354,12 +362,14 @@ defmodule Vitro.Widgets.Advanced do
             color: Theme.color(theme, :text),
             font_size: Theme.font_size(theme, :md),
             font_weight: :semibold,
-            align: :center
+            align: :center,
+            flex_shrink: 0.0
           ),
           Widgets.button(">",
             key: :next_month,
             variant: :ghost,
             theme: theme,
+            flex_shrink: 0.0,
             padding: {Theme.space(theme, :xs), Theme.space(theme, :sm)},
             on_click: resolve_month_nav(on_next, year, month, 1)
           )
@@ -368,14 +378,26 @@ defmodule Vitro.Widgets.Advanced do
 
     weekday_row =
       UI.row(
-        [gap: gap, align: :center],
+        [gap: cell_gap, align: :center, flex_shrink: 0.0],
         Enum.map(@weekdays, fn label ->
-          UI.text(label,
-            width: cell_size,
-            color: Theme.color(theme, :text_muted),
-            font_size: Theme.font_size(theme, :xs),
-            font_weight: :semibold,
-            align: :center
+          UI.box(
+            [
+              width: cell_width,
+              height: cell_height,
+              padding: 0.0,
+              align: :center,
+              justify: :center,
+              flex_shrink: 0.0
+            ],
+            [
+              UI.text(label,
+                color: Theme.color(theme, :text_muted),
+                font_size: 12.0,
+                font_weight: :semibold,
+                align: :center,
+                flex_shrink: 0.0
+              )
+            ]
           )
         end)
       )
@@ -389,7 +411,15 @@ defmodule Vitro.Widgets.Advanced do
           |> Enum.with_index()
           |> Enum.map(fn
             {nil, d_idx} ->
-              UI.box(key: {:empty, w_idx, d_idx}, width: cell_size, height: cell_size)
+              UI.box(
+                key: {:empty, w_idx, d_idx},
+                width: cell_width,
+                height: cell_height,
+                padding: 0.0,
+                align: :center,
+                justify: :center,
+                flex_shrink: 0.0
+              )
 
             {%Date{} = date, _d_idx} ->
               selected? = date == selected_date
@@ -397,10 +427,12 @@ defmodule Vitro.Widgets.Advanced do
               cell_opts =
                 %{
                   key: {:day, Date.to_iso8601(date)},
-                  width: cell_size,
-                  height: cell_size,
+                  width: cell_width,
+                  height: cell_height,
+                  padding: 0.0,
                   align: :center,
                   justify: :center,
+                  flex_shrink: 0.0,
                   border_radius: Theme.radius(theme, :sm),
                   background_color:
                     if(selected?, do: Theme.color(theme, :primary), else: @transparent)
@@ -414,29 +446,44 @@ defmodule Vitro.Widgets.Advanced do
                       do: Theme.color(theme, :primary_text),
                       else: Theme.color(theme, :text)
                     ),
-                  font_size: Theme.font_size(theme, :sm),
+                  font_size: 12.0,
                   font_weight: if(selected?, do: :bold, else: :regular),
-                  align: :center
+                  align: :center,
+                  flex_shrink: 0.0
                 )
               ])
           end)
 
-        UI.row([key: {:week, w_idx}, gap: gap, align: :center], cells)
+        UI.row([key: {:week, w_idx}, gap: cell_gap, align: :center, flex_shrink: 0.0], cells)
       end)
+
+    weeks_grid =
+      UI.column([key: :calendar_weeks, gap: cell_gap, flex_shrink: 0.0], week_rows)
 
     container_opts =
       opts
-      |> drop_widget_opts([:year, :month, :on_prev_month, :on_next_month, :on_select, :cell_size])
+      |> drop_widget_opts([
+        :year,
+        :month,
+        :on_prev_month,
+        :on_next_month,
+        :on_select,
+        :cell_size,
+        :cell_width,
+        :cell_height
+      ])
       |> merge_defaults(%{
-        padding: Theme.space(theme, :md),
-        gap: gap,
+        padding: 12.0,
+        gap: 6.0,
+        align: :center,
+        flex_shrink: 0.0,
         background_color: Theme.color(theme, :surface),
         border_color: Theme.color(theme, :border),
         border_width: 1.0,
         border_radius: Theme.radius(theme, :lg)
       })
 
-    UI.column(container_opts, [header, weekday_row | week_rows])
+    UI.column(container_opts, [header, weekday_row, weeks_grid])
   end
 
   # ---------------------------------------------------------------------------
@@ -478,27 +525,32 @@ defmodule Vitro.Widgets.Advanced do
 
     preview_row =
       UI.row(
-        [align: :center, gap: Theme.space(theme, :md)],
+        [align: :center, gap: Theme.space(theme, :md), flex_shrink: 0.0],
         [
           UI.box(
             key: :color_preview,
             width: 36.0,
             height: 36.0,
+            flex_shrink: 0.0,
             border_radius: Theme.radius(theme, :md),
             border_width: 1.5,
             border_color: Theme.color(theme, :border),
             background_color: current_rgba
           ),
-          UI.column([gap: 2.0], [
+          UI.column([gap: 2.0, flex_grow: 1.0, flex_shrink: 0.0], [
             UI.text(rgba_to_hex(current_rgba),
               color: Theme.color(theme, :text),
               font_family: "monospace",
               font_size: Theme.font_size(theme, :md),
-              font_weight: :bold
+              font_weight: :bold,
+              flex_shrink: 0.0
             ),
             UI.text("rgba(#{r}, #{g}, #{b}, #{a})",
               color: Theme.color(theme, :text_muted),
-              font_size: Theme.font_size(theme, :xs)
+              font_size: Theme.font_size(theme, :xs),
+              min_width: 190.0,
+              flex_shrink: 0.0,
+              max_lines: 1
             )
           ])
         ]
@@ -515,6 +567,7 @@ defmodule Vitro.Widgets.Advanced do
             key: {:swatch, idx},
             width: 22.0,
             height: 22.0,
+            flex_shrink: 0.0,
             border_radius: Theme.radius(theme, :sm),
             border_width: if(active?, do: 2.0, else: 1.0),
             border_color:
@@ -526,7 +579,8 @@ defmodule Vitro.Widgets.Advanced do
         UI.box(swatch_opts)
       end)
 
-    swatches_row = UI.row([key: :swatches, gap: Theme.space(theme, :xs)], swatch_nodes)
+    swatches_row =
+      UI.row([key: :swatches, gap: Theme.space(theme, :xs), flex_shrink: 0.0], swatch_nodes)
 
     channels = [
       {"R", r, :danger},
@@ -538,10 +592,16 @@ defmodule Vitro.Widgets.Advanced do
     channel_rows =
       Enum.map(channels, fn {label, value, variant} ->
         UI.row(
-          [key: {:channel, label}, align: :center, gap: Theme.space(theme, :sm)],
+          [
+            key: {:channel, label},
+            align: :center,
+            gap: Theme.space(theme, :sm),
+            flex_shrink: 0.0
+          ],
           [
             UI.text(label,
               width: 14.0,
+              flex_shrink: 0.0,
               color: Theme.color(theme, :text_muted),
               font_family: "monospace",
               font_size: Theme.font_size(theme, :xs),
@@ -555,10 +615,12 @@ defmodule Vitro.Widgets.Advanced do
               theme: theme
             ),
             UI.text(Integer.to_string(value),
-              width: 28.0,
+              width: 36.0,
+              flex_shrink: 0.0,
               color: Theme.color(theme, :text),
               font_family: "monospace",
               font_size: Theme.font_size(theme, :xs),
+              tabular_nums: true,
               align: :end
             )
           ]
@@ -571,6 +633,7 @@ defmodule Vitro.Widgets.Advanced do
       |> merge_defaults(%{
         padding: Theme.space(theme, :md),
         gap: gap,
+        flex_shrink: 0.0,
         background_color: Theme.color(theme, :surface),
         border_color: Theme.color(theme, :border),
         border_width: 1.0,
@@ -588,7 +651,8 @@ defmodule Vitro.Widgets.Advanced do
     UI.text(text,
       key: {:span, idx},
       color: Theme.color(theme, :text),
-      font_size: Theme.font_size(theme, :md)
+      font_size: Theme.font_size(theme, :md),
+      flex_shrink: 0.0
     )
   end
 
@@ -613,7 +677,8 @@ defmodule Vitro.Widgets.Advanced do
       badge_opts =
         %{
           key: {:span_code, idx},
-          padding: {2.0, Theme.space(theme, :xs)},
+          padding: {2.0, Theme.space(theme, :sm)},
+          flex_shrink: 0.0,
           background_color: Theme.color(theme, :surface_alt),
           border_color: Theme.color(theme, :border),
           border_width: 1.0,
@@ -628,7 +693,8 @@ defmodule Vitro.Widgets.Advanced do
           color: color,
           font_family: "monospace",
           font_size: font_size,
-          font_weight: weight
+          font_weight: weight,
+          flex_shrink: 0.0
         )
       ])
     else
@@ -637,7 +703,8 @@ defmodule Vitro.Widgets.Advanced do
           key: {:span, idx},
           color: color,
           font_size: font_size,
-          font_weight: weight
+          font_weight: weight,
+          flex_shrink: 0.0
         }
         |> maybe_put_event(:on_click, on_click)
 

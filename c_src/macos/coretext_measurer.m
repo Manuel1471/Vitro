@@ -227,7 +227,7 @@ static void vitro_measure_single(const vitro_text_query_t *q, vitro_text_result_
             &fit_range
         );
 
-        CGFloat path_w = unconstrained ? (ceil(suggested.width) + 2.0) : max_w;
+        CGFloat path_w = unconstrained ? (ceil(suggested.width) + 6.0) : max_w;
         if (path_w < 1.0) {
             path_w = 1.0;
         }
@@ -248,10 +248,14 @@ static void vitro_measure_single(const vitro_text_query_t *q, vitro_text_result_
             }
         }
 
-        double measured_w = (double)suggested.width;
-        double measured_h = (double)suggested.height;
-        if (measured_h <= 0.0) {
-            measured_h = (double)line_count * font_size * line_height;
+        double raw_w = (double)suggested.width;
+        double measured_w = ceil(raw_w) + 6.0;
+        if (!unconstrained && raw_w <= (double)max_w && measured_w > (double)max_w) {
+            measured_w = (double)max_w;
+        }
+        double measured_h = ceil((double)suggested.height) + 2.0;
+        if (measured_h <= 2.0) {
+            measured_h = ceil((double)line_count * font_size * line_height) + 2.0;
         }
 
         out->width = measured_w;

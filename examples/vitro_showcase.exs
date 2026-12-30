@@ -29,45 +29,59 @@ defmodule VitroShowcaseApp.ResilientWorker do
     theme = Map.get(props, :theme, Theme.dark())
     recoveries = Map.get(props, :recoveries, 0)
     accent_soft = Map.get(props, :accent_soft, {:rgba, 56, 189, 248, 36})
+    mobile? = Map.get(props, :mobile?, false)
 
     Widgets.card(
       [
         key: :resilient_worker_card,
         padding: 16.0,
         gap: 10.0,
+        flex_shrink: 0.0,
         theme: theme
       ],
       [
-        row([key: :worker_header, align: :center, justify: :space_between, gap: 8.0], [
-          row([key: :worker_title_row, align: :center, gap: 8.0], [
-            image(
-              key: :worker_symbol,
-              symbol: "bolt.shield.fill",
-              symbol_color: Theme.color(theme, :primary),
-              width: 18.0,
-              height: 18.0
-            ),
-            text("ResilientWorker",
-              key: :worker_title,
-              font_size: Theme.font_size(theme, :lg),
-              font_weight: :bold,
-              color: Theme.color(theme, :text),
-              max_lines: 1,
-              text_overflow: :ellipsis
+        row(
+          [
+            key: :worker_header,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            row([key: :worker_title_row, align: :center, gap: 8.0, flex_shrink: 0.0], [
+              image(
+                key: :worker_symbol,
+                symbol: "bolt.shield.fill",
+                symbol_color: Theme.color(theme, :primary),
+                width: 18.0,
+                height: 18.0
+              ),
+              text("ResilientWorker",
+                key: :worker_title,
+                font_size: Theme.font_size(theme, :lg),
+                font_weight: :bold,
+                color: Theme.color(theme, :text),
+                flex_shrink: 0.0,
+                max_lines: 1,
+                text_overflow: :ellipsis
+              )
+            ]),
+            Widgets.badge("SUPERVISED",
+              key: :worker_sup_badge,
+              variant: :success,
+              flex_shrink: 0.0,
+              theme: theme
             )
-          ]),
-          Widgets.badge("SUPERVISED",
-            key: :worker_sup_badge,
-            variant: :success,
-            theme: theme
-          )
-        ]),
-        row([key: :worker_meta_row, align: :center, gap: 8.0], [
+          ]
+        ),
+        row([key: :worker_meta_row, align: :center, gap: 8.0, flex_shrink: 0.0], [
           box(
             [
               key: :worker_pid_pill,
               padding: {3.0, 8.0},
               border_radius: 6.0,
+              flex_shrink: 0.0,
               background_color: accent_soft
             ],
             [
@@ -75,6 +89,7 @@ defmodule VitroShowcaseApp.ResilientWorker do
                 key: :worker_pid_text,
                 font_family: "monospace",
                 font_size: 11.0,
+                flex_shrink: 0.0,
                 color: Theme.color(theme, :primary)
               )
             ]
@@ -84,6 +99,7 @@ defmodule VitroShowcaseApp.ResilientWorker do
             font_size: 12.0,
             font_weight: :semibold,
             tabular_nums: true,
+            flex_shrink: 0.0,
             color:
               if(recoveries > 0,
                 do: Theme.color(theme, :warning),
@@ -91,24 +107,37 @@ defmodule VitroShowcaseApp.ResilientWorker do
               )
           )
         ]),
-        row([key: :worker_counter_row, align: :center, justify: :space_between], [
-          text(state.status,
-            key: :worker_status_text,
-            font_size: 13.0,
-            color: Theme.color(theme, :text_muted)
-          ),
-          text("Count: #{state.count}",
-            key: :worker_count_text,
-            font_size: 18.0,
-            font_weight: :bold,
-            tabular_nums: true,
-            color: Theme.color(theme, :text)
-          )
-        ]),
-        row([key: :worker_actions, gap: 8.0, align: :center], [
+        row(
+          [
+            key: :worker_counter_row,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            text(state.status,
+              key: :worker_status_text,
+              font_size: 13.0,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text_muted)
+            ),
+            text("Count: #{state.count}",
+              key: :worker_count_text,
+              font_size: 18.0,
+              font_weight: :bold,
+              tabular_nums: true,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text)
+            )
+          ]
+        ),
+        row([key: :worker_actions, gap: 8.0, align: :center, flex_shrink: 0.0], [
           Widgets.button("+1 Worker",
             key: :worker_inc_btn,
             variant: :primary,
+            padding: if(mobile?, do: {7.0, 12.0}, else: {8.0, 16.0}),
+            flex_shrink: 0.0,
             animate_ms: 120,
             on_click: :inc_worker,
             theme: theme
@@ -116,13 +145,18 @@ defmodule VitroShowcaseApp.ResilientWorker do
           Widgets.button("Reset",
             key: :worker_reset_btn,
             variant: :secondary,
+            padding: if(mobile?, do: {7.0, 12.0}, else: {8.0, 16.0}),
+            flex_shrink: 0.0,
             animate_ms: 120,
             on_click: :reset_worker,
             theme: theme
           ),
-          Widgets.button("Kill Component (Test OTP)",
+          Widgets.button(
+            if(mobile?, do: "Kill (Test OTP)", else: "Kill Component (Test OTP)"),
             key: :kill_component_btn,
             variant: :danger,
+            padding: if(mobile?, do: {7.0, 12.0}, else: {8.0, 16.0}),
+            flex_shrink: 0.0,
             animate_ms: 120,
             on_click: :kill_component,
             theme: theme
@@ -373,8 +407,8 @@ defmodule VitroShowcaseApp do
           [
             key: :desktop_workspace,
             flex_grow: 1.0,
-            padding: 20.0,
-            gap: 14.0,
+            padding: 16.0,
+            gap: 12.0,
             background_color: Theme.color(theme, :background)
           ],
           [
@@ -393,7 +427,7 @@ defmodule VitroShowcaseApp do
     column(
       [
         key: :desktop_sidebar,
-        width: 220.0,
+        width: 224.0,
         flex_shrink: 0.0,
         padding: 16.0,
         gap: 14.0,
@@ -401,7 +435,7 @@ defmodule VitroShowcaseApp do
         background_color: Theme.color(theme, :surface)
       ],
       [
-        row([key: :brand_header, align: :center, gap: 10.0], [
+        row([key: :brand_header, align: :center, gap: 10.0, flex_shrink: 0.0], [
           box(
             [
               key: :brand_badge,
@@ -423,7 +457,7 @@ defmodule VitroShowcaseApp do
               )
             ]
           ),
-          column([key: :brand_titles, gap: 2.0, flex_grow: 1.0], [
+          column([key: :brand_titles, gap: 2.0, flex_grow: 1.0, flex_shrink: 0.0], [
             text("Vitro Showcase",
               key: :brand_title,
               font_size: 15.0,
@@ -447,10 +481,11 @@ defmodule VitroShowcaseApp do
           font_size: 10.0,
           font_weight: :semibold,
           letter_spacing: 0.8,
+          flex_shrink: 0.0,
           color: Theme.color(theme, :text_muted)
         ),
         column(
-          [key: :sidebar_nav_items, gap: 6.0, width: {:percent, 100.0}],
+          [key: :sidebar_nav_items, gap: 6.0, width: {:percent, 100.0}, flex_shrink: 0.0],
           Enum.map(@tabs, fn {id, _short, label, symbol} ->
             active? = state.active_tab == id
             fg = if active?, do: Theme.color(theme, :text), else: Theme.color(theme, :text_muted)
@@ -464,6 +499,7 @@ defmodule VitroShowcaseApp do
                 padding: {0.0, 10.0},
                 gap: 10.0,
                 align: :center,
+                flex_shrink: 0.0,
                 border_radius: 10.0,
                 border_width: if(active?, do: 1.0, else: 0.0),
                 border_color:
@@ -482,6 +518,7 @@ defmodule VitroShowcaseApp do
                 text(label,
                   key: {:nav_label, id},
                   flex_grow: 1.0,
+                  flex_shrink: 0.0,
                   font_size: 13.0,
                   font_weight: if(active?, do: :semibold, else: :regular),
                   color: fg,
@@ -494,23 +531,37 @@ defmodule VitroShowcaseApp do
         ),
         spacer(key: :sidebar_spacer),
         Widgets.divider(key: :sidebar_bottom_divider, theme: theme),
-        column([key: :sidebar_theme_box, gap: 8.0, width: {:percent, 100.0}], [
-          row([key: :sidebar_theme_hdr, align: :center, justify: :space_between], [
-            text("Accent",
-              key: :sidebar_accent_label,
-              font_size: 11.0,
-              font_weight: :semibold,
-              color: Theme.color(theme, :text_muted)
-            ),
-            Widgets.switch(state.theme_mode == :dark,
-              key: :sidebar_dark_switch,
-              label: "Dark",
-              on_change: :toggle_theme_mode,
-              theme: theme
-            )
-          ]),
+        column([key: :sidebar_theme_box, gap: 8.0, width: {:percent, 100.0}, flex_shrink: 0.0], [
           row(
-            [key: :sidebar_accent_swatches, gap: 6.0, align: :center],
+            [
+              key: :sidebar_theme_hdr,
+              width: {:percent, 100.0},
+              align: :center,
+              justify: :space_between,
+              gap: 8.0,
+              flex_shrink: 0.0
+            ],
+            [
+              text("Accent",
+                key: :sidebar_accent_label,
+                font_size: 11.0,
+                font_weight: :semibold,
+                min_width: 48.0,
+                flex_shrink: 0.0,
+                color: Theme.color(theme, :text_muted)
+              ),
+              Widgets.switch(state.theme_mode == :dark,
+                key: :sidebar_dark_switch,
+                label: "Dark",
+                min_width: 88.0,
+                flex_shrink: 0.0,
+                on_change: :toggle_theme_mode,
+                theme: theme
+              )
+            ]
+          ),
+          row(
+            [key: :sidebar_accent_swatches, gap: 6.0, align: :center, flex_shrink: 0.0],
             @accent_presets
             |> Enum.with_index()
             |> Enum.map(fn {rgba, idx} ->
@@ -520,6 +571,7 @@ defmodule VitroShowcaseApp do
                 key: {:sidebar_swatch, idx},
                 width: 22.0,
                 height: 22.0,
+                flex_shrink: 0.0,
                 border_radius: 11.0,
                 background_color: rgba,
                 border_width: if(selected?, do: 2.0, else: 1.0),
@@ -535,6 +587,8 @@ defmodule VitroShowcaseApp do
           key: :devtools_toggle_btn,
           variant: if(state.devtools_open, do: :primary, else: :secondary),
           width: {:percent, 100.0},
+          padding: {8.0, 16.0},
+          flex_shrink: 0.0,
           animate_ms: 120,
           on_click: :toggle_devtools,
           theme: theme
@@ -552,35 +606,39 @@ defmodule VitroShowcaseApp do
         key: :desktop_header,
         align: :center,
         justify: :space_between,
-        gap: 12.0
+        gap: 12.0,
+        flex_shrink: 0.0
       ],
       [
-        column([key: :desktop_header_titles, gap: 2.0], [
+        column([key: :desktop_header_titles, gap: 2.0, flex_shrink: 0.0], [
           text(title,
             key: :desktop_header_title,
             font_size: 22.0,
             font_weight: :bold,
+            flex_shrink: 0.0,
             color: Theme.color(theme, :text),
-            max_lines: 1,
-            text_overflow: :ellipsis
+            max_lines: 1
           ),
           text("Zero external deps • Pure Elixir + Native Driver",
             key: :desktop_header_sub,
             font_size: 12.0,
+            min_width: 340.0,
+            flex_shrink: 0.0,
             color: Theme.color(theme, :text_muted),
-            max_lines: 1,
-            text_overflow: :ellipsis
+            max_lines: 1
           )
         ]),
-        row([key: :desktop_header_badges, align: :center, gap: 8.0], [
+        row([key: :desktop_header_badges, align: :center, gap: 8.0, flex_shrink: 0.0], [
           Widgets.badge("#{round(vw)}×#{round(vh)} Desktop",
             key: :viewport_badge,
             variant: :secondary,
+            flex_shrink: 0.0,
             theme: theme
           ),
           Widgets.badge("OTP #{state.beam.otp_release}",
             key: :otp_badge,
             variant: :primary,
+            flex_shrink: 0.0,
             theme: theme
           )
         ])
@@ -602,64 +660,76 @@ defmodule VitroShowcaseApp do
         background_color: Theme.color(theme, :background)
       ],
       [
-        row([key: :mobile_header, align: :center, justify: :space_between, gap: 8.0], [
-          row([key: :mobile_brand, align: :center, gap: 8.0], [
-            box(
-              [
-                key: :mobile_brand_badge,
-                width: 30.0,
-                height: 30.0,
-                border_radius: 8.0,
-                align: :center,
-                justify: :center,
-                background_gradient: brand_gradient
-              ],
-              [
-                text("V",
-                  key: :mobile_brand_letter,
-                  font_size: 15.0,
-                  font_weight: :bold,
+        row(
+          [
+            key: :mobile_header,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            row([key: :mobile_brand, align: :center, gap: 8.0, flex_shrink: 0.0], [
+              box(
+                [
+                  key: :mobile_brand_badge,
+                  width: 30.0,
+                  height: 30.0,
+                  flex_shrink: 0.0,
+                  border_radius: 8.0,
                   align: :center,
-                  color: {:rgba, 255, 255, 255, 255}
-                )
-              ]
-            ),
-            column([key: :mobile_titles, gap: 1.0], [
-              text("Vitro Showcase",
-                key: :mobile_title,
-                font_size: 17.0,
-                font_weight: :bold,
-                color: Theme.color(theme, :text),
-                max_lines: 1,
-                text_overflow: :ellipsis
+                  justify: :center,
+                  background_gradient: brand_gradient
+                ],
+                [
+                  text("V",
+                    key: :mobile_brand_letter,
+                    font_size: 15.0,
+                    font_weight: :bold,
+                    align: :center,
+                    color: {:rgba, 255, 255, 255, 255}
+                  )
+                ]
               ),
-              text("#{round(vw)}px Mobile • OTP #{state.beam.otp_release}",
-                key: :mobile_sub,
-                font_size: 11.0,
-                color: Theme.color(theme, :text_muted),
-                max_lines: 1,
-                text_overflow: :ellipsis
+              column([key: :mobile_titles, gap: 1.0, flex_shrink: 0.0], [
+                text("Vitro Showcase",
+                  key: :mobile_title,
+                  font_size: 17.0,
+                  font_weight: :bold,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text),
+                  max_lines: 1
+                ),
+                text("#{round(vw)}px Mobile • OTP #{state.beam.otp_release}",
+                  key: :mobile_sub,
+                  font_size: 11.0,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text_muted),
+                  max_lines: 1
+                )
+              ])
+            ]),
+            row([key: :mobile_header_actions, align: :center, gap: 6.0, flex_shrink: 0.0], [
+              Widgets.button(if(state.theme_mode == :dark, do: "☀", else: "☾"),
+                key: :mobile_theme_btn,
+                variant: :ghost,
+                padding: {4.0, 8.0},
+                flex_shrink: 0.0,
+                on_click: :toggle_theme_mode,
+                theme: theme
+              ),
+              Widgets.button("Dev",
+                key: :mobile_devtools_btn,
+                variant: if(state.devtools_open, do: :primary, else: :secondary),
+                padding: {4.0, 10.0},
+                flex_shrink: 0.0,
+                animate_ms: 120,
+                on_click: :toggle_devtools,
+                theme: theme
               )
             ])
-          ]),
-          row([key: :mobile_header_actions, align: :center, gap: 6.0], [
-            Widgets.button(if(state.theme_mode == :dark, do: "☀", else: "☾"),
-              key: :mobile_theme_btn,
-              variant: :ghost,
-              padding: {4.0, 8.0},
-              on_click: :toggle_theme_mode,
-              theme: theme
-            ),
-            Widgets.button("Dev",
-              key: :mobile_devtools_btn,
-              variant: if(state.devtools_open, do: :primary, else: :secondary),
-              padding: {4.0, 10.0},
-              animate_ms: 120,
-              on_click: :toggle_devtools,
-              theme: theme
-            )
-          ])
-        ]),
+          ]
+        ),
         render_mobile_content(state, theme, accent_soft, vw),
         render_mobile_pill_bar(state, theme)
       ]
@@ -696,6 +766,7 @@ defmodule VitroShowcaseApp do
         padding: 4.0,
         gap: 6.0,
         align: :center,
+        flex_shrink: 0.0,
         background_color: Theme.color(theme, :surface),
         border_color: Theme.color(theme, :border),
         border_width: 1.0,
@@ -764,111 +835,144 @@ defmodule VitroShowcaseApp do
     canvas_bin = build_ram_sparkline(state.ram_history, canvas_w, canvas_h, theme)
     bar_w = if(mobile?, do: max(220.0, vw - 64.0), else: 340.0)
 
-    column([key: :live_tab, flex_grow: 1.0, gap: 12.0], [
-      Widgets.card([key: :canvas_card, padding: 14.0, gap: 10.0, theme: theme], [
-        row([key: :canvas_card_hdr, align: :center, justify: :space_between, gap: 8.0], [
-          column([key: :canvas_titles, gap: 2.0], [
-            text("BEAM RAM History (30s Rolling)",
-              key: :canvas_title,
-              font_size: 14.0,
-              font_weight: :semibold,
-              color: Theme.color(theme, :text)
+    column(
+      [key: :live_tab, flex_grow: 1.0, flex_shrink: if(mobile?, do: 0.0, else: 1.0), gap: 12.0],
+      [
+        Widgets.card(
+          [key: :canvas_card, padding: 14.0, gap: 10.0, flex_shrink: 0.0, theme: theme],
+          [
+            row(
+              [
+                key: :canvas_card_hdr,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                column([key: :canvas_titles, gap: 2.0, flex_grow: 1.0], [
+                  text("BEAM RAM History (30s Rolling)",
+                    key: :canvas_title,
+                    font_size: 14.0,
+                    font_weight: :semibold,
+                    flex_shrink: 0.0,
+                    color: Theme.color(theme, :text)
+                  ),
+                  text("Hardware-accelerated Vitro.Canvas 2D binary opcodes",
+                    key: :canvas_sub,
+                    font_size: 11.0,
+                    color: Theme.color(theme, :text_muted),
+                    max_lines: 1,
+                    text_overflow: :ellipsis
+                  )
+                ]),
+                Widgets.badge("#{snap.ram_mb} MB",
+                  key: :canvas_ram_badge,
+                  variant: :primary,
+                  flex_shrink: 0.0,
+                  theme: theme
+                )
+              ]
             ),
-            text("Hardware-accelerated Vitro.Canvas 2D binary opcodes",
-              key: :canvas_sub,
-              font_size: 11.0,
-              color: Theme.color(theme, :text_muted),
-              max_lines: 1,
-              text_overflow: :ellipsis
+            canvas(
+              key: :beam_sparkline_canvas,
+              width: canvas_w,
+              height: canvas_h,
+              commands: canvas_bin,
+              antialias: true,
+              border_radius: 10.0,
+              border_width: 1.0,
+              border_color: Theme.color(theme, :border)
             )
-          ]),
-          Widgets.badge("#{snap.ram_mb} MB",
-            key: :canvas_ram_badge,
-            variant: :primary,
-            theme: theme
-          )
-        ]),
-        canvas(
-          key: :beam_sparkline_canvas,
-          width: canvas_w,
-          height: canvas_h,
-          commands: canvas_bin,
-          antialias: true,
-          border_radius: 10.0,
-          border_width: 1.0,
-          border_color: Theme.color(theme, :border)
+          ]
+        ),
+        render_metric_grid(snap, theme, accent_soft, mobile?),
+        Widgets.card(
+          [key: :memory_pools_card, padding: 14.0, gap: 10.0, flex_shrink: 0.0, theme: theme],
+          [
+            row(
+              [
+                key: :pools_hdr,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                text("BEAM Memory Breakdown",
+                  key: :pools_title,
+                  font_size: 14.0,
+                  font_weight: :semibold,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text)
+                ),
+                text("GC runs: #{state.gc_count} (-#{state.last_gc_kb} KB)",
+                  key: :gc_stats_text,
+                  font_size: 11.0,
+                  tabular_nums: true,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text_muted)
+                )
+              ]
+            ),
+            pool_bar(
+              :pool_procs,
+              "Processes",
+              snap.proc_bytes,
+              snap.total_bytes,
+              :primary,
+              bar_w,
+              theme
+            ),
+            pool_bar(
+              :pool_ets,
+              "ETS Tables",
+              snap.ets_bytes,
+              snap.total_bytes,
+              :success,
+              bar_w,
+              theme
+            ),
+            pool_bar(
+              :pool_bin,
+              "Refc Binaries",
+              snap.bin_bytes,
+              snap.total_bytes,
+              :warning,
+              bar_w,
+              theme
+            ),
+            pool_bar(
+              :pool_code,
+              "Loaded Code",
+              snap.code_bytes,
+              snap.total_bytes,
+              :danger,
+              bar_w,
+              theme
+            ),
+            row([key: :gc_actions, gap: 10.0, align: :center, flex_shrink: 0.0], [
+              Widgets.button("Run Garbage Collect",
+                key: :run_gc_btn,
+                variant: :primary,
+                flex_shrink: 0.0,
+                animate_ms: 120,
+                on_click: :run_gc,
+                theme: theme
+              ),
+              Widgets.button("Sample Now",
+                key: :sample_now_btn,
+                variant: :secondary,
+                flex_shrink: 0.0,
+                animate_ms: 120,
+                on_click: :sample_now,
+                theme: theme
+              )
+            ])
+          ]
         )
-      ]),
-      render_metric_grid(snap, theme, accent_soft, mobile?),
-      Widgets.card([key: :memory_pools_card, padding: 14.0, gap: 10.0, theme: theme], [
-        row([key: :pools_hdr, align: :center, justify: :space_between, gap: 8.0], [
-          text("BEAM Memory Breakdown",
-            key: :pools_title,
-            font_size: 14.0,
-            font_weight: :semibold,
-            color: Theme.color(theme, :text)
-          ),
-          text("GC runs: #{state.gc_count} (-#{state.last_gc_kb} KB)",
-            key: :gc_stats_text,
-            font_size: 11.0,
-            tabular_nums: true,
-            color: Theme.color(theme, :text_muted)
-          )
-        ]),
-        pool_bar(
-          :pool_procs,
-          "Processes",
-          snap.proc_bytes,
-          snap.total_bytes,
-          :primary,
-          bar_w,
-          theme
-        ),
-        pool_bar(
-          :pool_ets,
-          "ETS Tables",
-          snap.ets_bytes,
-          snap.total_bytes,
-          :success,
-          bar_w,
-          theme
-        ),
-        pool_bar(
-          :pool_bin,
-          "Refc Binaries",
-          snap.bin_bytes,
-          snap.total_bytes,
-          :warning,
-          bar_w,
-          theme
-        ),
-        pool_bar(
-          :pool_code,
-          "Loaded Code",
-          snap.code_bytes,
-          snap.total_bytes,
-          :danger,
-          bar_w,
-          theme
-        ),
-        row([key: :gc_actions, gap: 10.0, align: :center], [
-          Widgets.button("Run Garbage Collect",
-            key: :run_gc_btn,
-            variant: :primary,
-            animate_ms: 120,
-            on_click: :run_gc,
-            theme: theme
-          ),
-          Widgets.button("Sample Now",
-            key: :sample_now_btn,
-            variant: :secondary,
-            animate_ms: 120,
-            on_click: :sample_now,
-            theme: theme
-          )
-        ])
-      ])
-    ])
+      ]
+    )
   end
 
   ## Tab 2: 100,000-Row Virtualized Sortable DataTable
@@ -904,7 +1008,7 @@ defmodule VitroShowcaseApp do
 
     table_h =
       if mobile? do
-        max(220.0, vh - 400.0)
+        max(200.0, vh - 436.0)
       else
         max(260.0, vh - 330.0)
       end
@@ -917,31 +1021,58 @@ defmodule VitroShowcaseApp do
         nil
       end
 
-    column([key: :data_tab, flex_grow: 1.0, gap: 10.0], [
-      row([key: :data_toolbar, align: :center, justify: :space_between, gap: 8.0], [
-        text_input(
-          key: :data_search_input,
-          value: state.data_search,
-          placeholder: "Filter 100k rows (service, status, ID)...",
-          flex_grow: 1.0,
-          height: 38.0,
-          padding: {0.0, 12.0},
-          font_size: 13.0,
-          color: Theme.color(theme, :text),
-          placeholder_color: Theme.color(theme, :text_muted),
-          background_color: Theme.color(theme, :surface),
-          border_color: Theme.color(theme, :border),
-          border_width: 1.0,
-          border_radius: 10.0,
-          focus_ring_color: Theme.color(theme, :focus_ring),
-          on_change: :data_search_changed
-        ),
-        Widgets.badge("#{format_count(row_count)} rows • < 40 mounted nodes",
-          key: :data_rows_badge,
-          variant: :success,
-          theme: theme
+    search_input =
+      text_input(
+        key: :data_search_input,
+        value: state.data_search,
+        placeholder: "Filter 100k rows (service, status, ID)...",
+        width: if(mobile?, do: {:percent, 100.0}, else: :auto),
+        flex_grow: if(mobile?, do: 0.0, else: 1.0),
+        height: 38.0,
+        padding: {0.0, 12.0},
+        font_size: 13.0,
+        color: Theme.color(theme, :text),
+        placeholder_color: Theme.color(theme, :text_muted),
+        background_color: Theme.color(theme, :surface),
+        border_color: Theme.color(theme, :border),
+        border_width: 1.0,
+        border_radius: 10.0,
+        focus_ring_color: Theme.color(theme, :focus_ring),
+        on_change: :data_search_changed
+      )
+
+    rows_badge =
+      Widgets.badge("#{format_count(row_count)} rows • < 40 mounted nodes",
+        key: :data_rows_badge,
+        variant: :success,
+        flex_shrink: 0.0,
+        theme: theme
+      )
+
+    toolbar =
+      if mobile? do
+        column([key: :data_toolbar, gap: 6.0, flex_shrink: 0.0], [
+          search_input,
+          row([key: :data_badge_row, justify: :start, align: :center], [rows_badge])
+        ])
+      else
+        row(
+          [
+            key: :data_toolbar,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            search_input,
+            rows_badge
+          ]
         )
-      ]),
+      end
+
+    column([key: :data_tab, flex_grow: 1.0, gap: 10.0], [
+      toolbar,
       Advanced.data_table(
         columns,
         {row_count, fetch_fn},
@@ -1013,105 +1144,165 @@ defmodule VitroShowcaseApp do
   ## Tab 3: Validated Form + DatePicker + ColorPicker + RichText
 
   defp render_tab_body(%{active_tab: :form} = state, theme, _accent_soft, mobile?) do
-    form_card = render_form_card(state, theme)
+    form_card = render_form_card(state, theme, mobile?)
     pickers_row = render_pickers_section(state, theme, mobile?)
     rich_card = render_rich_text_card(state, theme)
 
-    column([key: :form_tab, flex_grow: 1.0, gap: 12.0], [
-      form_card,
-      pickers_row,
-      rich_card
-    ])
+    column(
+      [
+        key: :form_tab,
+        flex_grow: if(mobile?, do: 0.0, else: 1.0),
+        flex_shrink: if(mobile?, do: 0.0, else: 1.0),
+        gap: 12.0
+      ],
+      [
+        form_card,
+        pickers_row,
+        rich_card
+      ]
+    )
   end
 
   ## Tab 4: Live OTP Fault-Tolerance & Persistence Lab
 
-  defp render_tab_body(%{active_tab: :otp} = state, theme, accent_soft, _mobile?) do
-    column([key: :otp_tab, flex_grow: 1.0, gap: 12.0], [
-      component(VitroShowcaseApp.ResilientWorker, :resilient_worker, %{
-        theme: theme,
-        recoveries: state.crash_recoveries,
-        accent_soft: accent_soft
-      }),
-      Widgets.card([key: :otp_telemetry_card, padding: 14.0, gap: 8.0, theme: theme], [
-        row([key: :otp_telemetry_hdr, align: :center, justify: :space_between], [
-          text("OTP Supervision Tree",
-            key: :otp_telemetry_title,
-            font_size: 14.0,
-            font_weight: :semibold,
-            color: Theme.color(theme, :text)
-          ),
-          Widgets.badge("#{state.crash_recoveries} recoveries",
-            key: :otp_recoveries_badge,
-            variant: if(state.crash_recoveries > 0, do: :warning, else: :primary),
-            theme: theme
-          )
-        ]),
-        text(state.last_recovery_msg,
-          key: :otp_recovery_msg,
-          font_size: 12.0,
-          color: Theme.color(theme, :text_muted)
-        )
-      ]),
-      Widgets.card([key: :store_lab_card, padding: 14.0, gap: 10.0, theme: theme], [
-        row([key: :store_lab_hdr, align: :center, justify: :space_between, gap: 8.0], [
-          text("Vitro.Store Persistent Scratchpad",
-            key: :store_lab_title,
-            font_size: 14.0,
-            font_weight: :semibold,
-            color: Theme.color(theme, :text)
-          ),
-          Widgets.badge(state.scratchpad_status,
-            key: :store_status_badge,
-            variant: :success,
-            theme: theme
-          )
-        ]),
-        text_input(
-          key: :scratchpad_input,
-          value: state.scratchpad,
-          placeholder: "Write persistent notes backed by ETS + DETS...",
-          width: {:percent, 100.0},
-          height: 40.0,
-          padding: {0.0, 12.0},
-          font_size: 13.0,
-          color: Theme.color(theme, :text),
-          placeholder_color: Theme.color(theme, :text_muted),
-          background_color: Theme.color(theme, :background),
-          border_color: Theme.color(theme, :border),
-          border_width: 1.0,
-          border_radius: 10.0,
-          focus_ring_color: Theme.color(theme, :focus_ring),
-          on_change: :scratchpad_changed
-        ),
-        row([key: :store_actions, align: :center, justify: :space_between, gap: 8.0], [
-          row([key: :store_btns, gap: 8.0, align: :center], [
-            Widgets.button("Save to DETS",
-              key: :save_scratchpad_btn,
-              variant: :primary,
-              animate_ms: 120,
-              on_click: :save_scratchpad,
-              theme: theme
+  defp render_tab_body(%{active_tab: :otp} = state, theme, accent_soft, mobile?) do
+    column(
+      [
+        key: :otp_tab,
+        flex_grow: if(mobile?, do: 0.0, else: 1.0),
+        flex_shrink: if(mobile?, do: 0.0, else: 1.0),
+        gap: 12.0
+      ],
+      [
+        component(VitroShowcaseApp.ResilientWorker, :resilient_worker, %{
+          theme: theme,
+          recoveries: state.crash_recoveries,
+          accent_soft: accent_soft,
+          mobile?: mobile?
+        }),
+        Widgets.card(
+          [key: :otp_telemetry_card, padding: 14.0, gap: 8.0, flex_shrink: 0.0, theme: theme],
+          [
+            row(
+              [
+                key: :otp_telemetry_hdr,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                text("OTP Supervision Tree",
+                  key: :otp_telemetry_title,
+                  font_size: 14.0,
+                  font_weight: :semibold,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text)
+                ),
+                Widgets.badge("#{state.crash_recoveries} recoveries",
+                  key: :otp_recoveries_badge,
+                  variant: if(state.crash_recoveries > 0, do: :warning, else: :primary),
+                  flex_shrink: 0.0,
+                  theme: theme
+                )
+              ]
             ),
-            Widgets.button("Clear",
-              key: :clear_scratchpad_btn,
-              variant: :secondary,
-              animate_ms: 120,
-              on_click: :clear_scratchpad,
-              theme: theme
+            text(state.last_recovery_msg,
+              key: :otp_recovery_msg,
+              font_size: 12.0,
+              color: Theme.color(theme, :text_muted)
             )
-          ]),
-          text(format_store_label(state.store_path),
-            key: :store_path_label,
-            font_family: "monospace",
-            font_size: 11.0,
-            color: Theme.color(theme, :text_muted),
-            max_lines: 1,
-            text_overflow: :ellipsis
-          )
-        ])
-      ])
-    ])
+          ]
+        ),
+        Widgets.card(
+          [key: :store_lab_card, padding: 14.0, gap: 10.0, flex_shrink: 0.0, theme: theme],
+          [
+            row(
+              [
+                key: :store_lab_hdr,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                text(
+                  if(mobile?,
+                    do: "Vitro.Store Scratchpad",
+                    else: "Vitro.Store Persistent Scratchpad"
+                  ),
+                  key: :store_lab_title,
+                  font_size: 14.0,
+                  font_weight: :semibold,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text)
+                ),
+                Widgets.badge(state.scratchpad_status,
+                  key: :store_status_badge,
+                  variant: :success,
+                  flex_shrink: 0.0,
+                  theme: theme
+                )
+              ]
+            ),
+            text_input(
+              key: :scratchpad_input,
+              value: state.scratchpad,
+              placeholder: "Write persistent notes backed by ETS + DETS...",
+              width: {:percent, 100.0},
+              height: 40.0,
+              padding: {0.0, 12.0},
+              font_size: 13.0,
+              color: Theme.color(theme, :text),
+              placeholder_color: Theme.color(theme, :text_muted),
+              background_color: Theme.color(theme, :background),
+              border_color: Theme.color(theme, :border),
+              border_width: 1.0,
+              border_radius: 10.0,
+              focus_ring_color: Theme.color(theme, :focus_ring),
+              on_change: :scratchpad_changed
+            ),
+            row(
+              [
+                key: :store_actions,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                row([key: :store_btns, gap: 8.0, align: :center, flex_shrink: 0.0], [
+                  Widgets.button("Save to DETS",
+                    key: :save_scratchpad_btn,
+                    variant: :primary,
+                    flex_shrink: 0.0,
+                    animate_ms: 120,
+                    on_click: :save_scratchpad,
+                    theme: theme
+                  ),
+                  Widgets.button("Clear",
+                    key: :clear_scratchpad_btn,
+                    variant: :secondary,
+                    flex_shrink: 0.0,
+                    animate_ms: 120,
+                    on_click: :clear_scratchpad,
+                    theme: theme
+                  )
+                ]),
+                text(format_store_label(state.store_path),
+                  key: :store_path_label,
+                  font_family: "monospace",
+                  font_size: 11.0,
+                  color: Theme.color(theme, :text_muted),
+                  max_lines: 1,
+                  text_overflow: :ellipsis
+                )
+              ]
+            )
+          ]
+        )
+      ]
+    )
   end
 
   ## Sub-Renderers
@@ -1208,30 +1399,70 @@ defmodule VitroShowcaseApp do
     ])
   end
 
-  defp render_form_card(state, theme) do
+  defp render_form_card(state, theme, mobile?) do
     valid? = Form.valid?(state.form)
+    input_h = if(mobile?, do: 36.0, else: 34.0)
 
-    Widgets.card([key: :validated_form_card, padding: 14.0, gap: 10.0, theme: theme], [
-      row([key: :form_hdr, align: :center, justify: :space_between], [
-        text("Vitro.Form Validation (Tab / Shift+Tab)",
-          key: :form_title,
-          font_size: 14.0,
-          font_weight: :semibold,
-          color: Theme.color(theme, :text)
-        ),
-        Widgets.badge(if(valid?, do: "Valid", else: "Check Errors"),
-          key: :form_status_badge,
-          variant: if(valid?, do: :success, else: :danger),
-          theme: theme
+    fields_nodes =
+      if mobile? do
+        [
+          form_field(:name, "Full Name", "Required (min 3 chars)", state.form, theme, input_h),
+          form_field(:email, "Email Address", "name@domain.com", state.form, theme, input_h),
+          form_field(
+            :notes,
+            "Release Notes",
+            "Optional (min 5 chars)",
+            state.form,
+            theme,
+            input_h
+          )
+        ]
+      else
+        [
+          row([key: :form_top_row, gap: 12.0, align: :start, flex_shrink: 0.0], [
+            form_field(:name, "Full Name", "Required (min 3 chars)", state.form, theme, input_h,
+              width: {:percent, 49.0},
+              flex_grow: 1.0,
+              flex_shrink: 1.0
+            ),
+            form_field(:email, "Email Address", "name@domain.com", state.form, theme, input_h,
+              width: {:percent, 49.0},
+              flex_grow: 1.0,
+              flex_shrink: 1.0
+            )
+          ]),
+          form_field(
+            :notes,
+            "Release Notes",
+            "Optional (min 5 chars)",
+            state.form,
+            theme,
+            input_h
+          )
+        ]
+      end
+
+    submitted_node =
+      if state.form_submitted do
+        text("Submitted: #{state.form_submitted[:name]} <#{state.form_submitted[:email]}>",
+          key: :form_submitted_text,
+          font_size: 12.0,
+          color: Theme.color(theme, :success),
+          max_lines: 1,
+          text_overflow: :ellipsis
         )
-      ]),
-      form_field(:name, "Full Name", "Required (min 3 chars)", state.form, theme),
-      form_field(:email, "Email Address", "name@domain.com", state.form, theme),
-      form_field(:notes, "Release Notes", "Optional (min 5 chars)", state.form, theme),
-      row([key: :form_actions, align: :center, gap: 8.0], [
+      else
+        nil
+      end
+
+    actions_row =
+      row([key: :form_actions, align: :center, gap: 10.0, flex_shrink: 0.0], [
         Widgets.button("Validate & Submit",
           key: :form_submit_btn,
           variant: :primary,
+          min_width: 176.0,
+          padding: {8.0, 18.0},
+          flex_shrink: 0.0,
           animate_ms: 120,
           on_click: :submit_form,
           theme: theme
@@ -1239,82 +1470,127 @@ defmodule VitroShowcaseApp do
         Widgets.button("Reset Form",
           key: :form_reset_btn,
           variant: :secondary,
+          min_width: 124.0,
+          padding: {8.0, 16.0},
+          flex_shrink: 0.0,
           animate_ms: 120,
           on_click: :reset_form,
           theme: theme
         ),
-        if state.form_submitted do
-          text("Submitted: #{state.form_submitted[:name]} <#{state.form_submitted[:email]}>",
-            key: :form_submitted_text,
-            font_size: 12.0,
-            color: Theme.color(theme, :success),
-            max_lines: 1,
-            text_overflow: :ellipsis
+        if(not mobile?, do: submitted_node, else: nil)
+      ])
+
+    Widgets.card(
+      [
+        key: :validated_form_card,
+        padding: if(mobile?, do: 14.0, else: 10.0),
+        gap: if(mobile?, do: 10.0, else: 8.0),
+        flex_shrink: 0.0,
+        theme: theme
+      ],
+      [
+        row(
+          [key: :form_hdr, align: :center, justify: :space_between, gap: 8.0, flex_shrink: 0.0],
+          [
+            text("Vitro.Form Validation (Tab / Shift+Tab)",
+              key: :form_title,
+              font_size: if(mobile?, do: 13.0, else: 14.0),
+              font_weight: :semibold,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text),
+              max_lines: 1
+            ),
+            Widgets.badge(if(valid?, do: "Valid", else: "Check Errors"),
+              key: :form_status_badge,
+              variant: if(valid?, do: :success, else: :danger),
+              flex_shrink: 0.0,
+              theme: theme
+            )
+          ]
+        )
+      ] ++
+        fields_nodes ++
+        [actions_row | if(mobile? and submitted_node != nil, do: [submitted_node], else: [])]
+    )
+  end
+
+  defp form_field(field, label, placeholder, form, theme, input_h, extra_opts \\ []) do
+    val = Map.get(form.values, field, "")
+    err = Form.field_error(form, field)
+
+    column(
+      Keyword.merge([key: {:field_group, field}, gap: 4.0, flex_shrink: 0.0], extra_opts),
+      [
+        text(label,
+          key: {:field_label, field},
+          font_size: 12.0,
+          font_weight: :semibold,
+          flex_shrink: 0.0,
+          color: Theme.color(theme, :text)
+        ),
+        text_input(
+          key: {:field_input, field},
+          value: val,
+          placeholder: placeholder,
+          width: {:percent, 100.0},
+          height: input_h,
+          padding: {0.0, 10.0},
+          font_size: 13.0,
+          color: Theme.color(theme, :text),
+          placeholder_color: Theme.color(theme, :text_muted),
+          background_color: Theme.color(theme, :background),
+          border_color:
+            if(err, do: Theme.color(theme, :danger), else: Theme.color(theme, :border)),
+          border_width: 1.0,
+          border_radius: 8.0,
+          focus_ring_color: Theme.color(theme, :focus_ring),
+          on_change: {:form_changed, field}
+        ),
+        if err do
+          text(err,
+            key: {:field_err, field},
+            font_size: 11.0,
+            flex_shrink: 0.0,
+            color: Theme.color(theme, :danger)
           )
         else
           nil
         end
-      ])
-    ])
-  end
-
-  defp form_field(field, label, placeholder, form, theme) do
-    val = Map.get(form.values, field, "")
-    err = Form.field_error(form, field)
-
-    column([key: {:field_group, field}, gap: 4.0], [
-      text(label,
-        key: {:field_label, field},
-        font_size: 12.0,
-        font_weight: :semibold,
-        color: Theme.color(theme, :text)
-      ),
-      text_input(
-        key: {:field_input, field},
-        value: val,
-        placeholder: placeholder,
-        width: {:percent, 100.0},
-        height: 36.0,
-        padding: {0.0, 10.0},
-        font_size: 13.0,
-        color: Theme.color(theme, :text),
-        placeholder_color: Theme.color(theme, :text_muted),
-        background_color: Theme.color(theme, :background),
-        border_color: if(err, do: Theme.color(theme, :danger), else: Theme.color(theme, :border)),
-        border_width: 1.0,
-        border_radius: 8.0,
-        focus_ring_color: Theme.color(theme, :focus_ring),
-        on_change: {:form_changed, field}
-      ),
-      if err do
-        text(err,
-          key: {:field_err, field},
-          font_size: 11.0,
-          color: Theme.color(theme, :danger)
-        )
-      else
-        nil
-      end
-    ])
+      ]
+    )
   end
 
   defp render_pickers_section(state, theme, mobile?) do
     date_card =
-      column([key: :date_picker_col, gap: 6.0], [
-        row([key: :date_hdr, align: :center, justify: :space_between], [
-          text("DatePicker (%Date{})",
-            key: :date_title,
-            font_size: 13.0,
-            font_weight: :semibold,
-            color: Theme.color(theme, :text)
-          ),
-          text(Date.to_iso8601(state.selected_date),
-            key: :selected_date_label,
-            font_family: "monospace",
-            font_size: 12.0,
-            color: Theme.color(theme, :primary)
-          )
-        ]),
+      column([key: :date_picker_col, gap: 6.0, flex_shrink: 0.0], [
+        row(
+          [
+            key: :date_hdr,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            text("DatePicker (%Date{})",
+              key: :date_title,
+              font_size: 13.0,
+              font_weight: :semibold,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text)
+            ),
+            text(Date.to_iso8601(state.selected_date),
+              key: :selected_date_label,
+              font_family: "monospace",
+              font_size: 12.0,
+              tabular_nums: true,
+              min_width: 88.0,
+              align: :end,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :primary)
+            )
+          ]
+        ),
         Advanced.date_picker(
           state.selected_date,
           key: :showcase_date_picker,
@@ -1323,63 +1599,76 @@ defmodule VitroShowcaseApp do
           on_prev_month: :prev_month,
           on_next_month: :next_month,
           on_select: :select_date,
-          cell_size: if(mobile?, do: 30.0, else: 32.0),
           theme: theme
         )
       ])
 
     color_card =
-      column([key: :color_picker_col, gap: 6.0, flex_grow: 1.0], [
+      column([key: :color_picker_col, gap: 6.0, flex_grow: 1.0, flex_shrink: 0.0], [
         text("Live Accent ColorPicker",
           key: :color_title,
           font_size: 13.0,
           font_weight: :semibold,
+          flex_shrink: 0.0,
           color: Theme.color(theme, :text)
         ),
         Advanced.color_picker(
           state.accent_color,
           key: :showcase_color_picker,
           presets: @accent_presets,
-          bar_width: if(mobile?, do: 150.0, else: 210.0),
+          bar_width: if(mobile?, do: 150.0, else: 220.0),
           on_select: :select_accent,
           theme: theme
         )
       ])
 
     if mobile? do
-      column([key: :pickers_mobile_col, gap: 12.0], [date_card, color_card])
+      column([key: :pickers_mobile_col, gap: 12.0, flex_shrink: 0.0], [date_card, color_card])
     else
-      row([key: :pickers_desktop_row, gap: 14.0, align: :start], [date_card, color_card])
+      row(
+        [key: :pickers_desktop_row, gap: 16.0, align: :start, flex_shrink: 0.0],
+        [date_card, color_card]
+      )
     end
   end
 
   defp render_rich_text_card(state, theme) do
-    Widgets.card([key: :rich_text_card, padding: 14.0, gap: 8.0, theme: theme], [
-      row([key: :rich_hdr, align: :center, justify: :space_between], [
-        text("RichText Inline Spans",
-          key: :rich_title,
-          font_size: 13.0,
-          font_weight: :semibold,
-          color: Theme.color(theme, :text)
+    Widgets.card(
+      [key: :rich_text_card, padding: 12.0, gap: 6.0, flex_shrink: 0.0, theme: theme],
+      [
+        row(
+          [key: :rich_hdr, align: :center, justify: :space_between, gap: 8.0, flex_shrink: 0.0],
+          [
+            text("RichText Inline Spans",
+              key: :rich_title,
+              font_size: 13.0,
+              font_weight: :semibold,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text)
+            ),
+            text("Link clicks: #{state.rich_link_clicks}",
+              key: :rich_clicks_label,
+              font_size: 11.0,
+              tabular_nums: true,
+              min_width: 96.0,
+              align: :end,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text_muted)
+            )
+          ]
         ),
-        text("Link clicks: #{state.rich_link_clicks}",
-          key: :rich_clicks_label,
-          font_size: 11.0,
-          tabular_nums: true,
-          color: Theme.color(theme, :text_muted)
+        Advanced.rich_text(
+          [
+            %{text: "Vitro ", bold: true},
+            %{text: "OTP 28", code: true},
+            %{text: " • ", color: Theme.color(theme, :text_muted)},
+            %{text: "Inspect Live Link", on_click: :rich_link_clicked}
+          ],
+          key: :showcase_rich_text,
+          theme: theme
         )
-      ]),
-      Advanced.rich_text(
-        [
-          %{text: "Vitro ", bold: true},
-          %{text: "OTP 28", code: true},
-          %{text: " • ", color: Theme.color(theme, :text_muted)},
-          %{text: "Inspect Live Link", on_click: :rich_link_clicked}
-        ],
-        key: :showcase_rich_text,
-        theme: theme
-      )
-    ])
+      ]
+    )
   end
 
   ## Events & Lifecycle
@@ -1986,10 +2275,10 @@ defmodule VitroShowcaseApp do
   defp normalize_viewport({w, h}) when is_number(w) and is_number(h), do: {w * 1.0, h * 1.0}
   defp normalize_viewport(_), do: {1120.0, 720.0}
 
-  defp mobile_content_height(:live), do: 760.0
-  defp mobile_content_height(:form), do: 920.0
-  defp mobile_content_height(:otp), do: 560.0
-  defp mobile_content_height(_), do: 560.0
+  defp mobile_content_height(:live), do: 780.0
+  defp mobile_content_height(:form), do: 960.0
+  defp mobile_content_height(:otp), do: 580.0
+  defp mobile_content_height(_), do: 580.0
 
   defp clamp(val, min_v, _max_v) when val < min_v, do: min_v
   defp clamp(val, _min_v, max_v) when val > max_v, do: max_v
