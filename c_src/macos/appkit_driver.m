@@ -1,0 +1,1890 @@
+#import "appkit_driver.h"
+#include "../vitro_protocol.h"
+
+#import <QuartzCore/QuartzCore.h>
+#include <math.h>
+#include <string.h>
+
+typedef NS_ENUM(NSInteger, VitroImageFitMode) {
+    VitroImageFitContain = 0,
+    VitroImageFitCover = 1,
+    VitroImageFitFill = 2,
+    VitroImageFitNone = 3
+};
+
+@interface VitroAppKitDriver ()
+- (void)emitEvent:(const vitro_event_t *)event;
+@end
+
+static uint8_t vitro_modifiers_from_flags(NSEventModifierFlags flags) {
+    uint8_t mods = 0;
+    if (flags & NSEventModifierFlagShift) {
+        mods |= VITRO_MOD_SHIFT;
+    }
+    if (flags & NSEventModifierFlagControl) {
+        mods |= VITRO_MOD_CTRL;
+    }
+    if (flags & NSEventModifierFlagOption) {
+        mods |= VITRO_MOD_ALT;
+    }
+    if (flags & NSEventModifierFlagCommand) {
+        mods |= VITRO_MOD_SUPER;
+    }
+    return mods;
+}
+
+static uint8_t vitro_button_from_event(NSEvent *event, uint8_t fallback) {
+    switch (event.type) {
+        case NSEventTypeLeftMouseDown:
+        case NSEventTypeLeftMouseUp:
+        case NSEventTypeLeftMouseDragged:
+            return VITRO_BUTTON_PRIMARY;
+        case NSEventTypeRightMouseDown:
+        case NSEventTypeRightMouseUp:
+        case NSEventTypeRightMouseDragged:
+            return VITRO_BUTTON_SECONDARY;
+        case NSEventTypeOtherMouseDown:
+        case NSEventTypeOtherMouseUp:
+        case NSEventTypeOtherMouseDragged:
+            return VITRO_BUTTON_MIDDLE;
+        default:
+            return fallback;
+    }
+}
+
+static NSString * _Nullable vitro_string_from_val(const vitro_val_t *val) {
+    if (val->type == VITRO_VAL_BINARY) {
+        if (val->as.binary_val.len == 0 || val->as.binary_val.data == NULL) {
+            return @"";
+        }
+        NSString *s = [[NSString alloc] initWithBytes:val->as.binary_val.data
+                                               length:val->as.binary_val.len
+                                             encoding:NSUTF8StringEncoding];
+        return s ? s : @"";
+    }
+    if (val->type == VITRO_VAL_ATOM) {
+        if (val->as.atom_val.len == 0 || val->as.atom_val.data == NULL) {
+            return @"";
+        }
+        NSString *s = [[NSString alloc] initWithBytes:val->as.atom_val.data
+                                               length:val->as.atom_val.len
+                                             encoding:NSUTF8StringEncoding];
+        return s ? s : @"";
+    }
+    return nil;
+}
+
+static BOOL vitro_bool_from_val(const vitro_val_t *val, BOOL defaultVal) {
+    if (val->type == VITRO_VAL_BOOL) {
+        return val->as.bool_val ? YES : NO;
+    }
+    if (val->type == VITRO_VAL_NIL) {
+        return defaultVal;
+    }
+    return defaultVal;
+}
+
+static double vitro_number_from_val(const vitro_val_t *val, double defaultVal) {
+    if (val->type == VITRO_VAL_FLOAT64) {
+        return isfinite(val->as.float64_val) ? val->as.float64_val : defaultVal;
+    }
+    if (val->type == VITRO_VAL_INT64) {
+        return (double)val->as.int64_val;
+    }
+    return defaultVal;
+}
+
+static NSColor * _Nullable vitro_color_from_val(const vitro_val_t *val) {
+    if (val->type == VITRO_VAL_RGBA) {
+        return [NSColor colorWithSRGBRed:(CGFloat)val->as.rgba_val.r / 255.0
+                                   green:(CGFloat)val->as.rgba_val.g / 255.0
+                                    blue:(CGFloat)val->as.rgba_val.b / 255.0
+                                   alpha:(CGFloat)val->as.rgba_val.a / 255.0];
+    }
+    return nil;
+}
+
+static BOOL vitro_key_equals(const vitro_prop_t *prop, const char *lit) {
+    size_t len = strlen(lit);
+    return (prop->key_len == len && prop->key != NULL && memcmp(prop->key, lit, len) == 0);
+}
+
+static NSFontWeight vitro_ns_font_weight(const vitro_val_t *val) {
+    if (val->type == VITRO_VAL_ATOM || val->type == VITRO_VAL_BINARY) {
+        NSString *s = vitro_string_from_val(val);
+        if ([s isEqualToString:@"bold"]) return NSFontWeightBold;
+        if ([s isEqualToString:@"semibold"]) return NSFontWeightSemibold;
+        if ([s isEqualToString:@"medium"]) return NSFontWeightMedium;
+        if ([s isEqualToString:@"light"]) return NSFontWeightLight;
+        return NSFontWeightRegular;
+    }
+    if (val->type == VITRO_VAL_INT64) {
+        int64_t w = val->as.int64_val;
+        if (w >= 700) return NSFontWeightBold;
+        if (w >= 600) return NSFontWeightSemibold;
+        if (w >= 500) return NSFontWeightMedium;
+        if (w <= 300) return NSFontWeightLight;
+        return NSFontWeightRegular;
+    }
+    return NSFontWeightRegular;
+}
+
+static NSFont *vitro_make_ns_font(NSString * _Nullable family, CGFloat size, NSFontWeight weight) {
+    CGFloat sz = (size > 0.0 && isfinite(size)) ? size : 14.0;
+    if (family != nil && family.length > 0 && ![family isEqualToString:@"system"]) {
+        NSFont *named = [NSFont fontWithName:family size:sz];
+        if (named != nil) {
+            if (weight >= NSFontWeightSemibold) {
+                NSFont *bold = [[NSFontManager sharedFontManager] convertFont:named
+                                                                 toHaveTrait:NSBoldFontMask];
+                if (bold != nil) {
+                    return bold;
+                }
+            }
+            return named;
+        }
+    }
+    return [NSFont systemFontOfSize:sz weight:weight];
+}
+
+static void vitro_dispatch_pointer(
+    VitroAppKitDriver *driver,
+    uint32_t nodeId,
+    vitro_event_type_t type,
+    NSView *view,
+    NSEvent *event,
+    uint8_t button
+) {
+    if (driver == nil || nodeId == 0) {
+        return;
+    }
+    NSPoint local = [view convertPoint:event.locationInWindow fromView:nil];
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.node_id = nodeId;
+    ev.as.pointer.x = (float)local.x;
+    ev.as.pointer.y = (float)local.y;
+    ev.as.pointer.button = button;
+    ev.as.pointer.modifiers = vitro_modifiers_from_flags(event.modifierFlags);
+    [driver emitEvent:&ev];
+}
+
+static void vitro_dispatch_key(
+    VitroAppKitDriver *driver,
+    uint32_t nodeId,
+    vitro_event_type_t type,
+    NSEvent *event
+) {
+    if (driver == nil || nodeId == 0) {
+        return;
+    }
+    NSString *chars = event.characters;
+    NSData *utf8 = chars ? [chars dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    uint16_t len = (utf8 != nil && utf8.length <= UINT16_MAX) ? (uint16_t)utf8.length : 0;
+
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.node_id = nodeId;
+    ev.as.key.key_code = (uint32_t)event.keyCode;
+    ev.as.key.modifiers = vitro_modifiers_from_flags(event.modifierFlags);
+    ev.as.key.text = (len > 0) ? (const char *)utf8.bytes : "";
+    ev.as.key.text_len = len;
+    [driver emitEvent:&ev];
+}
+
+/* --- Custom Views --- */
+
+@interface VitroFlippedView : NSView <NSDraggingDestination>
+@property (nonatomic, assign) uint32_t nodeId;
+@property (nonatomic, weak) VitroAppKitDriver *driver;
+@property (nonatomic, strong, nullable) NSColor *bgColor;
+@property (nonatomic, strong, nullable) NSColor *borderColor;
+@property (nonatomic, assign) CGFloat borderWidth;
+@property (nonatomic, assign) CGFloat cornerRadius;
+@property (nonatomic, assign) float shadowOpacity;
+@property (nonatomic, assign) CGFloat shadowRadius;
+@property (nonatomic, assign) CGFloat shadowOffsetY;
+@property (nonatomic, assign) BOOL hasExplicitShadowOpacity;
+@property (nonatomic, assign) BOOL hasExplicitShadowRadius;
+@property (nonatomic, assign) BOOL hasExplicitShadowOffsetY;
+@property (nonatomic, assign) CGFloat baseOpacity;
+@property (nonatomic, assign) BOOL isHovered;
+@property (nonatomic, assign) BOOL isPressed;
+@property (nonatomic, strong, nullable) NSTrackingArea *hoverTrackingArea;
+@end
+
+@implementation VitroFlippedView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        self.wantsLayer = YES;
+        self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
+        _baseOpacity = 1.0;
+        _shadowRadius = 6.0;
+        _shadowOffsetY = 2.0;
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    }
+    return self;
+}
+
+- (BOOL)isFlipped {
+    return YES;
+}
+
+- (BOOL)wantsUpdateLayer {
+    return YES;
+}
+
+- (BOOL)isInteractiveControl {
+    if (![self isMemberOfClass:[VitroFlippedView class]]) {
+        return NO;
+    }
+    NSRect b = self.bounds;
+    return (self.bgColor != nil &&
+            self.cornerRadius > 0.0 &&
+            b.size.height >= 16.0 &&
+            b.size.height <= 56.0 &&
+            b.size.width >= 16.0);
+}
+
+- (void)updateLayer {
+    CALayer *layer = self.layer;
+    if (layer == nil) {
+        return;
+    }
+    layer.backgroundColor = self.bgColor ? self.bgColor.CGColor : nil;
+    layer.borderColor = self.borderColor ? self.borderColor.CGColor : nil;
+    layer.borderWidth = self.borderWidth;
+    layer.cornerRadius = self.cornerRadius;
+
+    BOOL wantsDefaultShadow =
+        !self.hasExplicitShadowOpacity &&
+        [self isMemberOfClass:[VitroFlippedView class]] &&
+        self.cornerRadius >= 8.0 &&
+        self.borderWidth > 0.0 &&
+        self.bgColor != nil &&
+        self.bgColor.alphaComponent > 0.0;
+
+    float effectiveOpacity = 0.0f;
+    if (self.hasExplicitShadowOpacity) {
+        effectiveOpacity = self.shadowOpacity;
+    } else if (wantsDefaultShadow || self.hasExplicitShadowRadius || self.hasExplicitShadowOffsetY) {
+        effectiveOpacity = 0.10f;
+    }
+
+    if (effectiveOpacity > 0.0f) {
+        layer.shadowColor = [NSColor blackColor].CGColor;
+        layer.shadowOpacity = effectiveOpacity;
+        layer.shadowRadius = self.hasExplicitShadowRadius ? self.shadowRadius : 6.0;
+        CGFloat oy = self.hasExplicitShadowOffsetY ? self.shadowOffsetY : 2.0;
+        layer.shadowOffset = CGSizeMake(0.0, -oy);
+    } else {
+        layer.shadowOpacity = 0.0f;
+    }
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.hoverTrackingArea != nil) {
+        [self removeTrackingArea:self.hoverTrackingArea];
+        self.hoverTrackingArea = nil;
+    }
+    if (![self isMemberOfClass:[VitroFlippedView class]]) {
+        return;
+    }
+    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited |
+                                 NSTrackingActiveInKeyWindow |
+                                 NSTrackingInVisibleRect;
+    self.hoverTrackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                          options:opts
+                                                            owner:self
+                                                         userInfo:nil];
+    [self addTrackingArea:self.hoverTrackingArea];
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    if (self.window != nil) {
+        [self.window invalidateCursorRectsForView:self];
+    }
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if ([self isInteractiveControl]) {
+        [self addCursorRect:self.bounds cursor:[NSCursor pointingHandCursor]];
+    }
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    if ([self isInteractiveControl]) {
+        self.isHovered = YES;
+        [[NSCursor pointingHandCursor] set];
+    }
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    if (self.isHovered) {
+        self.isHovered = NO;
+        if ([self isInteractiveControl]) {
+            [[NSCursor arrowCursor] set];
+        }
+    }
+    if (self.isPressed) {
+        self.isPressed = NO;
+        self.alphaValue = self.baseOpacity;
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    if ([self isInteractiveControl]) {
+        self.isPressed = YES;
+        self.alphaValue = self.baseOpacity * 0.85;
+    }
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_DOWN, self, event, VITRO_BUTTON_PRIMARY);
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (self.isPressed) {
+        self.isPressed = NO;
+        self.alphaValue = self.baseOpacity;
+    }
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_UP, self, event, VITRO_BUTTON_PRIMARY);
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_DOWN, self, event, VITRO_BUTTON_SECONDARY);
+}
+
+- (void)rightMouseUp:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_UP, self, event, VITRO_BUTTON_SECONDARY);
+}
+
+- (void)otherMouseDown:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_DOWN, self, event, VITRO_BUTTON_MIDDLE);
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_UP, self, event, VITRO_BUTTON_MIDDLE);
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_MOVE, self, event, VITRO_BUTTON_NONE);
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver,
+        self.nodeId,
+        VITRO_EVENT_POINTER_MOVE,
+        self,
+        event,
+        vitro_button_from_event(event, VITRO_BUTTON_PRIMARY)
+    );
+}
+
+- (void)keyDown:(NSEvent *)event {
+    vitro_dispatch_key(self.driver, self.nodeId, VITRO_EVENT_KEY_DOWN, event);
+    [super keyDown:event];
+}
+
+- (void)keyUp:(NSEvent *)event {
+    vitro_dispatch_key(self.driver, self.nodeId, VITRO_EVENT_KEY_UP, event);
+    [super keyUp:event];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSDictionary *opts = @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
+    if ([pb canReadObjectForClasses:@[[NSURL class]] options:opts]) {
+        return NSDragOperationCopy;
+    }
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSDictionary *opts = @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:opts];
+    if (urls == nil || urls.count == 0) {
+        return NO;
+    }
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *url in urls) {
+        if (url.path != nil && url.path.length > 0) {
+            [paths addObject:url.path];
+        }
+    }
+    if (paths.count == 0) {
+        return NO;
+    }
+    if (self.driver != nil && self.nodeId != 0) {
+        NSString *joined = [paths componentsJoinedByString:@"\n"];
+        NSString *payload = [@"vitro_drop:" stringByAppendingString:joined];
+        NSData *utf8 = [payload dataUsingEncoding:NSUTF8StringEncoding];
+        vitro_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = VITRO_EVENT_TEXT_CHANGED;
+        ev.node_id = self.nodeId;
+        ev.as.text_changed.text = (utf8 != nil && utf8.length > 0) ? (const char *)utf8.bytes : "";
+        ev.as.text_changed.text_len = (utf8 != nil) ? (uint32_t)utf8.length : 0;
+        [self.driver emitEvent:&ev];
+    }
+    return YES;
+}
+
+@end
+
+/* --- Text --- */
+
+@interface VitroTextField : NSTextField
+@property (nonatomic, assign) uint32_t nodeId;
+@property (nonatomic, weak) VitroAppKitDriver *driver;
+@end
+
+@implementation VitroTextField
+
+- (void)mouseDown:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_DOWN, self, event, VITRO_BUTTON_PRIMARY);
+    if (self.selectable) {
+        [super mouseDown:event];
+    }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    vitro_dispatch_pointer(
+        self.driver, self.nodeId, VITRO_EVENT_POINTER_UP, self, event, VITRO_BUTTON_PRIMARY);
+    if (self.selectable) {
+        [super mouseUp:event];
+    }
+}
+
+@end
+
+/* --- TextInput --- */
+
+@interface VitroTextInputView : VitroFlippedView <NSTextFieldDelegate, NSTextViewDelegate>
+@property (nonatomic, strong, nullable) NSTextField *field;
+@property (nonatomic, strong, nullable) NSScrollView *scrollView;
+@property (nonatomic, strong, nullable) NSTextView *textView;
+@property (nonatomic, strong, nullable) NSTextField *placeholderLabel;
+@property (nonatomic, assign) BOOL isMultiline;
+@property (nonatomic, assign) BOOL isSecure;
+@property (nonatomic, assign) BOOL isDisabled;
+@property (nonatomic, assign) BOOL suppressChange;
+@property (nonatomic, assign) NSInteger maxLength;
+@property (nonatomic, copy) NSString *currentValue;
+@property (nonatomic, copy) NSString *placeholderText;
+@property (nonatomic, strong, nullable) NSColor *placeholderColor;
+@property (nonatomic, strong) NSFont *inputFont;
+@property (nonatomic, strong) NSColor *inputColor;
+@end
+
+@implementation VitroTextInputView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        _currentValue = @"";
+        _placeholderText = @"";
+        _inputFont = [NSFont systemFontOfSize:14.0];
+        _inputColor = [NSColor blackColor];
+        _maxLength = -1;
+        [self rebuildControlWithMultiline:NO secure:NO];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    _field.delegate = nil;
+    _textView.delegate = nil;
+}
+
+- (void)rebuildControlWithMultiline:(BOOL)multiline secure:(BOOL)secure {
+    if (self.field != nil) {
+        self.field.delegate = nil;
+        [self.field removeFromSuperview];
+        self.field = nil;
+    }
+    if (self.textView != nil) {
+        self.textView.delegate = nil;
+        self.textView = nil;
+    }
+    if (self.scrollView != nil) {
+        [self.scrollView removeFromSuperview];
+        self.scrollView = nil;
+    }
+    if (self.placeholderLabel != nil) {
+        [self.placeholderLabel removeFromSuperview];
+        self.placeholderLabel = nil;
+    }
+
+    self.isMultiline = multiline;
+    self.isSecure = secure;
+
+    if (multiline) {
+        NSTextField *ph = [[NSTextField alloc] initWithFrame:self.bounds];
+        ph.editable = NO;
+        ph.selectable = NO;
+        ph.bezeled = NO;
+        ph.bordered = NO;
+        ph.drawsBackground = NO;
+        ph.focusRingType = NSFocusRingTypeNone;
+        ph.lineBreakMode = NSLineBreakByWordWrapping;
+        ph.usesSingleLineMode = NO;
+        ph.maximumNumberOfLines = 0;
+        self.placeholderLabel = ph;
+        [self addSubview:ph];
+
+        NSScrollView *sv = [[NSScrollView alloc] initWithFrame:self.bounds];
+        sv.drawsBackground = NO;
+        sv.borderType = NSNoBorder;
+        sv.hasVerticalScroller = YES;
+        sv.hasHorizontalScroller = NO;
+        sv.autohidesScrollers = YES;
+
+        NSTextView *tv = [[NSTextView alloc] initWithFrame:self.bounds];
+        tv.delegate = self;
+        tv.editable = !self.isDisabled;
+        tv.selectable = YES;
+        tv.drawsBackground = NO;
+        tv.richText = NO;
+        tv.importsGraphics = NO;
+        tv.allowsUndo = YES;
+        tv.automaticQuoteSubstitutionEnabled = NO;
+        tv.automaticDashSubstitutionEnabled = NO;
+        tv.automaticTextReplacementEnabled = NO;
+        tv.font = self.inputFont ?: [NSFont systemFontOfSize:14.0];
+        tv.textColor = self.inputColor ?: [NSColor blackColor];
+        tv.insertionPointColor = self.inputColor ?: [NSColor blackColor];
+        tv.textContainerInset = NSMakeSize(6.0, 6.0);
+        tv.minSize = NSMakeSize(0.0, 0.0);
+        tv.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+        tv.verticallyResizable = YES;
+        tv.horizontallyResizable = NO;
+        tv.autoresizingMask = NSViewWidthSizable;
+        tv.textContainer.containerSize = NSMakeSize(MAX(0.0, self.bounds.size.width), CGFLOAT_MAX);
+        tv.textContainer.widthTracksTextView = YES;
+        tv.string = self.currentValue ?: @"";
+
+        sv.documentView = tv;
+        self.scrollView = sv;
+        self.textView = tv;
+        [self addSubview:sv];
+        [self applyPlaceholder];
+    } else {
+        NSTextField *newField = secure
+            ? [[NSSecureTextField alloc] initWithFrame:self.bounds]
+            : [[NSTextField alloc] initWithFrame:self.bounds];
+
+        newField.delegate = self;
+        newField.editable = YES;
+        newField.selectable = YES;
+        newField.bezeled = NO;
+        newField.bordered = NO;
+        newField.drawsBackground = NO;
+        newField.focusRingType = NSFocusRingTypeNone;
+        newField.lineBreakMode = NSLineBreakByTruncatingTail;
+        if ([newField.cell respondsToSelector:@selector(setUsesSingleLineMode:)]) {
+            [(NSTextFieldCell *)newField.cell setUsesSingleLineMode:YES];
+        }
+        newField.font = self.inputFont;
+        newField.textColor = self.inputColor;
+        newField.enabled = !self.isDisabled;
+        newField.stringValue = self.currentValue ?: @"";
+
+        self.field = newField;
+        [self addSubview:newField];
+        [self applyPlaceholder];
+    }
+
+    [self setNeedsLayout:YES];
+}
+
+- (void)updateMultilinePlaceholderVisibility {
+    if (self.placeholderLabel == nil) {
+        return;
+    }
+    BOOL empty = (self.currentValue == nil || self.currentValue.length == 0);
+    self.placeholderLabel.hidden = (!empty || self.placeholderText.length == 0);
+}
+
+- (void)applyPlaceholder {
+    NSFont *font = self.inputFont ?: [NSFont systemFontOfSize:14.0];
+    if (self.field != nil) {
+        if (self.placeholderColor != nil && self.placeholderText.length > 0) {
+            NSDictionary *attrs = @{
+                NSForegroundColorAttributeName: self.placeholderColor,
+                NSFontAttributeName: font
+            };
+            self.field.placeholderAttributedString =
+                [[NSAttributedString alloc] initWithString:self.placeholderText attributes:attrs];
+        } else {
+            self.field.placeholderString = self.placeholderText ?: @"";
+        }
+    }
+    if (self.placeholderLabel != nil) {
+        self.placeholderLabel.font = font;
+        self.placeholderLabel.textColor = self.placeholderColor ?: [NSColor placeholderTextColor];
+        self.placeholderLabel.stringValue = self.placeholderText ?: @"";
+        [self updateMultilinePlaceholderVisibility];
+    }
+}
+
+- (void)layout {
+    [super layout];
+    if (self.isMultiline) {
+        CGFloat padX = 4.0;
+        CGFloat padY = 4.0;
+        CGFloat w = MAX(0.0, self.bounds.size.width - padX * 2.0);
+        CGFloat h = MAX(0.0, self.bounds.size.height - padY * 2.0);
+        self.scrollView.frame = NSMakeRect(padX, padY, w, h);
+
+        CGFloat contentW = self.scrollView.contentSize.width;
+        if (contentW <= 0.0) {
+            contentW = w;
+        }
+        CGFloat tvH = MAX(h, self.textView.frame.size.height);
+        self.textView.frame = NSMakeRect(0.0, 0.0, contentW, tvH);
+        self.textView.textContainer.containerSize = NSMakeSize(contentW, CGFLOAT_MAX);
+
+        if (self.placeholderLabel != nil) {
+            CGFloat linePad = self.textView.textContainer ? self.textView.textContainer.lineFragmentPadding : 5.0;
+            CGFloat insetX = padX + self.textView.textContainerInset.width + linePad - 2.0;
+            CGFloat insetY = padY + self.textView.textContainerInset.height;
+            self.placeholderLabel.frame = NSMakeRect(
+                insetX,
+                insetY,
+                MAX(0.0, self.bounds.size.width - insetX - padX),
+                MAX(0.0, self.bounds.size.height - insetY - padY)
+            );
+        }
+    } else {
+        CGFloat padX = 10.0;
+        CGFloat textH = ceil(self.inputFont.pointSize * 1.45);
+        CGFloat y = MAX(2.0, (self.bounds.size.height - textH) * 0.5);
+        self.field.frame = NSMakeRect(
+            padX,
+            y,
+            MAX(0.0, self.bounds.size.width - padX * 2.0),
+            MIN(textH, self.bounds.size.height)
+        );
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    [super mouseDown:event];
+    if (!self.isDisabled && self.window != nil) {
+        NSView *target = self.isMultiline ? (NSView *)self.textView : (NSView *)self.field;
+        if (target != nil) {
+            [self.window makeFirstResponder:target];
+        }
+    }
+}
+
+- (void)setControlledValue:(NSString *)value {
+    NSString *next = value ?: @"";
+    self.currentValue = next;
+    if (self.isMultiline) {
+        if (self.textView != nil && ![self.textView.string isEqualToString:next]) {
+            self.suppressChange = YES;
+            self.textView.string = next;
+            self.suppressChange = NO;
+        }
+        [self updateMultilinePlaceholderVisibility];
+    } else if (self.field != nil && ![self.field.stringValue isEqualToString:next]) {
+        self.suppressChange = YES;
+        self.field.stringValue = next;
+        self.suppressChange = NO;
+    }
+}
+
+- (void)handleTextDidChangeWithString:(NSString *)raw {
+    if (self.suppressChange || self.driver == nil || self.nodeId == 0) {
+        return;
+    }
+
+    NSString *str = raw ?: @"";
+    if (self.maxLength > 0 && (NSInteger)str.length > self.maxLength) {
+        str = [str substringToIndex:(NSUInteger)self.maxLength];
+        self.suppressChange = YES;
+        if (self.isMultiline) {
+            self.textView.string = str;
+        } else {
+            self.field.stringValue = str;
+        }
+        self.suppressChange = NO;
+    }
+    self.currentValue = str;
+    [self updateMultilinePlaceholderVisibility];
+
+    NSData *utf8 = [str dataUsingEncoding:NSUTF8StringEncoding];
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = VITRO_EVENT_TEXT_CHANGED;
+    ev.node_id = self.nodeId;
+    ev.as.text_changed.text = (utf8 != nil && utf8.length > 0) ? (const char *)utf8.bytes : "";
+    ev.as.text_changed.text_len = (utf8 != nil) ? (uint32_t)utf8.length : 0;
+    [self.driver emitEvent:&ev];
+}
+
+- (void)emitFocusChanged:(BOOL)focused {
+    if (self.driver == nil || self.nodeId == 0) {
+        return;
+    }
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = VITRO_EVENT_FOCUS_CHANGED;
+    ev.node_id = self.nodeId;
+    ev.as.focus_changed.focused = focused;
+    [self.driver emitEvent:&ev];
+}
+
+- (void)controlTextDidChange:(NSNotification *)obj {
+    (void)obj;
+    [self handleTextDidChangeWithString:self.field.stringValue];
+}
+
+- (void)controlTextDidBeginEditing:(NSNotification *)obj {
+    (void)obj;
+    [self emitFocusChanged:YES];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)obj {
+    (void)obj;
+    [self emitFocusChanged:NO];
+}
+
+- (void)textDidChange:(NSNotification *)notification {
+    (void)notification;
+    [self handleTextDidChangeWithString:self.textView.string];
+}
+
+- (void)textDidBeginEditing:(NSNotification *)notification {
+    (void)notification;
+    [self emitFocusChanged:YES];
+}
+
+- (void)textDidEndEditing:(NSNotification *)notification {
+    (void)notification;
+    [self emitFocusChanged:NO];
+}
+
+@end
+
+/* --- Image --- */
+
+@interface VitroImageView : VitroFlippedView
+@property (nonatomic, strong) NSImageView *imageView;
+@property (nonatomic, assign) VitroImageFitMode fitMode;
+@end
+
+@implementation VitroImageView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        self.layer.masksToBounds = YES;
+        _fitMode = VitroImageFitContain;
+        _imageView = [[NSImageView alloc] initWithFrame:self.bounds];
+        _imageView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        _imageView.imageAlignment = NSImageAlignCenter;
+        [self addSubview:_imageView];
+    }
+    return self;
+}
+
+- (void)setImageFromSource:(NSString * _Nullable)source {
+    if (source == nil || source.length == 0) {
+        self.imageView.image = nil;
+        return;
+    }
+
+    NSImage *img = nil;
+    if ([source hasPrefix:@"file://"]) {
+        NSURL *url = [NSURL URLWithString:source];
+        if (url != nil) {
+            img = [[NSImage alloc] initWithContentsOfURL:url];
+        }
+    } else {
+        img = [[NSImage alloc] initWithContentsOfFile:source];
+    }
+    self.imageView.image = img;
+    [self setNeedsLayout:YES];
+}
+
+- (void)setFitMode:(VitroImageFitMode)fitMode {
+    _fitMode = fitMode;
+    switch (fitMode) {
+        case VitroImageFitContain:
+            self.imageView.imageScaling = NSImageScaleProportionallyUpOrDown;
+            break;
+        case VitroImageFitCover:
+            self.imageView.imageScaling = NSImageScaleProportionallyUpOrDown;
+            break;
+        case VitroImageFitFill:
+            self.imageView.imageScaling = NSImageScaleAxesIndependently;
+            break;
+        case VitroImageFitNone:
+            self.imageView.imageScaling = NSImageScaleNone;
+            break;
+    }
+    [self setNeedsLayout:YES];
+}
+
+- (void)layout {
+    [super layout];
+    NSRect bounds = self.bounds;
+    if (self.fitMode == VitroImageFitCover && self.imageView.image != nil) {
+        NSSize imgSz = self.imageView.image.size;
+        if (imgSz.width > 0.0 && imgSz.height > 0.0 && bounds.size.width > 0.0 &&
+            bounds.size.height > 0.0) {
+            CGFloat scaleX = bounds.size.width / imgSz.width;
+            CGFloat scaleY = bounds.size.height / imgSz.height;
+            CGFloat scale = MAX(scaleX, scaleY);
+            CGFloat w = imgSz.width * scale;
+            CGFloat h = imgSz.height * scale;
+            CGFloat x = (bounds.size.width - w) * 0.5;
+            CGFloat y = (bounds.size.height - h) * 0.5;
+            self.imageView.frame = NSMakeRect(x, y, w, h);
+            return;
+        }
+    }
+    self.imageView.frame = bounds;
+}
+
+@end
+
+/* --- ScrollView --- */
+
+@interface VitroScrollView : NSScrollView
+@property (nonatomic, assign) uint32_t nodeId;
+@property (nonatomic, weak) VitroAppKitDriver *driver;
+@property (nonatomic, strong) VitroFlippedView *flippedDocumentView;
+@property (nonatomic, assign) CGFloat contentWidth;
+@property (nonatomic, assign) CGFloat contentHeight;
+@property (nonatomic, assign) BOOL suppressScrollEvent;
+@property (nonatomic, assign) BOOL allowHorizontal;
+@property (nonatomic, assign) BOOL allowVertical;
+@property (nonatomic, assign) BOOL showScrollbars;
+@end
+
+@implementation VitroScrollView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        self.wantsLayer = YES;
+        self.drawsBackground = NO;
+        _allowVertical = YES;
+        _allowHorizontal = NO;
+        _showScrollbars = YES;
+        self.hasVerticalScroller = YES;
+        self.hasHorizontalScroller = NO;
+
+        _flippedDocumentView = [[VitroFlippedView alloc] initWithFrame:frameRect];
+        self.documentView = _flippedDocumentView;
+
+        self.contentView.postsBoundsChangedNotifications = YES;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(clipViewBoundsChanged:)
+                                                     name:NSViewBoundsDidChangeNotification
+                                                   object:self.contentView];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)updateScrollerVisibility {
+    self.hasVerticalScroller = self.showScrollbars && self.allowVertical;
+    self.hasHorizontalScroller = self.showScrollbars && self.allowHorizontal;
+}
+
+- (void)updateDocumentSize {
+    CGFloat w = MAX(self.bounds.size.width, self.contentWidth);
+    CGFloat h = MAX(self.bounds.size.height, self.contentHeight);
+    self.flippedDocumentView.frame = NSMakeRect(0.0, 0.0, w, h);
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    [self updateDocumentSize];
+}
+
+- (void)clipViewBoundsChanged:(NSNotification *)note {
+    (void)note;
+    if (self.suppressScrollEvent || self.driver == nil || self.nodeId == 0) {
+        return;
+    }
+    NSPoint origin = self.contentView.bounds.origin;
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = VITRO_EVENT_SCROLL;
+    ev.node_id = self.nodeId;
+    ev.as.scroll.scroll_x = (float)origin.x;
+    ev.as.scroll.scroll_y = (float)origin.y;
+    [self.driver emitEvent:&ev];
+}
+
+@end
+
+/* --- Canvas --- */
+
+@interface VitroCanvasView : VitroFlippedView
+@property (nonatomic, copy, nullable) NSData *commandsData;
+@property (nonatomic, assign) BOOL antialias;
+@end
+
+@implementation VitroCanvasView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        _antialias = YES;
+    }
+    return self;
+}
+
+- (BOOL)wantsUpdateLayer {
+    return NO;
+}
+
+static uint32_t vitro_read_u32_be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static float vitro_read_f32_be(const uint8_t *p) {
+    uint32_t bits = vitro_read_u32_be(p);
+    float val = 0.0f;
+    memcpy(&val, &bits, sizeof(val));
+    return val;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    if (ctx == NULL) {
+        return;
+    }
+
+    CGContextSaveGState(ctx);
+    CGContextSetShouldAntialias(ctx, self.antialias ? true : false);
+
+    if (self.bgColor != nil) {
+        CGContextSetFillColorWithColor(ctx, self.bgColor.CGColor);
+        CGContextFillRect(ctx, self.bounds);
+    }
+
+    if (self.commandsData != nil && self.commandsData.length >= 4) {
+        const uint8_t *bytes = (const uint8_t *)self.commandsData.bytes;
+        size_t len = self.commandsData.length;
+        /* Optional packed command format:
+         * 0x01 fill_rect:   x(f32) y(f32) w(f32) h(f32) r g b a (20 bytes)
+         * 0x02 stroke_rect: x(f32) y(f32) w(f32) h(f32) lw(f32) r g b a (24 bytes)
+         * 0x03 line:        x1(f32) y1(f32) x2(f32) y2(f32) lw(f32) r g b a (24 bytes)
+         * 0x04 fill_circle: cx(f32) cy(f32) radius(f32) r g b a (16 bytes)
+         */
+        size_t pos = 0;
+        while (pos < len) {
+            uint8_t cmd = bytes[pos++];
+            if (cmd == 0x01 && pos + 20 <= len) {
+                float x = vitro_read_f32_be(bytes + pos);
+                float y = vitro_read_f32_be(bytes + pos + 4);
+                float w = vitro_read_f32_be(bytes + pos + 8);
+                float h = vitro_read_f32_be(bytes + pos + 12);
+                CGContextSetRGBFillColor(
+                    ctx,
+                    bytes[pos + 16] / 255.0,
+                    bytes[pos + 17] / 255.0,
+                    bytes[pos + 18] / 255.0,
+                    bytes[pos + 19] / 255.0
+                );
+                CGContextFillRect(ctx, CGRectMake(x, y, w, h));
+                pos += 20;
+            } else if (cmd == 0x02 && pos + 24 <= len) {
+                float x = vitro_read_f32_be(bytes + pos);
+                float y = vitro_read_f32_be(bytes + pos + 4);
+                float w = vitro_read_f32_be(bytes + pos + 8);
+                float h = vitro_read_f32_be(bytes + pos + 12);
+                float lw = vitro_read_f32_be(bytes + pos + 16);
+                CGContextSetRGBStrokeColor(
+                    ctx,
+                    bytes[pos + 20] / 255.0,
+                    bytes[pos + 21] / 255.0,
+                    bytes[pos + 22] / 255.0,
+                    bytes[pos + 23] / 255.0
+                );
+                CGContextSetLineWidth(ctx, lw);
+                CGContextStrokeRect(ctx, CGRectMake(x, y, w, h));
+                pos += 24;
+            } else if (cmd == 0x03 && pos + 24 <= len) {
+                float x1 = vitro_read_f32_be(bytes + pos);
+                float y1 = vitro_read_f32_be(bytes + pos + 4);
+                float x2 = vitro_read_f32_be(bytes + pos + 8);
+                float y2 = vitro_read_f32_be(bytes + pos + 12);
+                float lw = vitro_read_f32_be(bytes + pos + 16);
+                CGContextSetRGBStrokeColor(
+                    ctx,
+                    bytes[pos + 20] / 255.0,
+                    bytes[pos + 21] / 255.0,
+                    bytes[pos + 22] / 255.0,
+                    bytes[pos + 23] / 255.0
+                );
+                CGContextSetLineWidth(ctx, lw);
+                CGContextBeginPath(ctx);
+                CGContextMoveToPoint(ctx, x1, y1);
+                CGContextAddLineToPoint(ctx, x2, y2);
+                CGContextStrokePath(ctx);
+                pos += 24;
+            } else if (cmd == 0x04 && pos + 16 <= len) {
+                float cx = vitro_read_f32_be(bytes + pos);
+                float cy = vitro_read_f32_be(bytes + pos + 4);
+                float r = vitro_read_f32_be(bytes + pos + 8);
+                CGContextSetRGBFillColor(
+                    ctx,
+                    bytes[pos + 12] / 255.0,
+                    bytes[pos + 13] / 255.0,
+                    bytes[pos + 14] / 255.0,
+                    bytes[pos + 15] / 255.0
+                );
+                CGContextFillEllipseInRect(ctx, CGRectMake(cx - r, cy - r, r * 2.0, r * 2.0));
+                pos += 16;
+            } else {
+                break;
+            }
+        }
+    }
+
+    CGContextRestoreGState(ctx);
+}
+
+@end
+
+/* --- Window Delegate --- */
+
+@interface VitroWindowDelegate : NSObject <NSWindowDelegate>
+@property (nonatomic, assign) uint32_t nodeId;
+@property (nonatomic, weak) VitroAppKitDriver *driver;
+@property (nonatomic, assign) BOOL suppressResize;
+@end
+
+@implementation VitroWindowDelegate
+
+- (void)windowDidResize:(NSNotification *)notification {
+    if (self.suppressResize || self.driver == nil || self.nodeId == 0) {
+        return;
+    }
+    NSWindow *win = notification.object;
+    if (![win isKindOfClass:[NSWindow class]]) {
+        return;
+    }
+    NSSize sz = win.contentView ? win.contentView.bounds.size : win.frame.size;
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = VITRO_EVENT_WINDOW_RESIZE;
+    ev.node_id = self.nodeId;
+    ev.as.window_resize.width = (float)sz.width;
+    ev.as.window_resize.height = (float)sz.height;
+    [self.driver emitEvent:&ev];
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    if (self.driver != nil && self.nodeId != 0) {
+        vitro_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = VITRO_EVENT_WINDOW_CLOSE;
+        ev.node_id = self.nodeId;
+        [self.driver emitEvent:&ev];
+    }
+    return YES;
+}
+
+@end
+
+/* --- Node Entry --- */
+
+@interface VitroNodeEntry : NSObject
+@property (nonatomic, assign) uint32_t nodeId;
+@property (nonatomic, assign) vitro_primitive_t primitive;
+@property (nonatomic, strong, nullable) NSWindow *window;
+@property (nonatomic, strong, nullable) VitroWindowDelegate *windowDelegate;
+@property (nonatomic, strong, nullable) NSView *view;
+@property (nonatomic, strong, nullable) NSView *containerView;
+@property (nonatomic, assign) uint32_t parentId;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *childIds;
+@property (nonatomic, assign) CGFloat absX;
+@property (nonatomic, assign) CGFloat absY;
+@property (nonatomic, assign) CGFloat absW;
+@property (nonatomic, assign) CGFloat absH;
+@property (nonatomic, assign) BOOL visible;
+@property (nonatomic, assign) BOOL hasShown;
+@property (nonatomic, copy, nullable) NSString *fontFamily;
+@property (nonatomic, assign) CGFloat fontSize;
+@property (nonatomic, assign) NSFontWeight fontWeight;
+@end
+
+@implementation VitroNodeEntry
+@end
+
+/* --- VitroAppKitDriver --- */
+
+@implementation VitroAppKitDriver {
+    vitro_event_cb _callback;
+    void *_userdata;
+    NSMutableDictionary<NSNumber *, id> *_nodes;
+    NSMutableArray<VitroNodeEntry *> *_windowsToShow;
+}
+
+- (instancetype)initWithEventCallback:(vitro_event_cb)callback
+                             userdata:(nullable void *)userdata {
+    self = [super init];
+    if (self != nil) {
+        _callback = callback;
+        _userdata = userdata;
+        _nodes = [NSMutableDictionary dictionary];
+        _windowsToShow = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)emitEvent:(const vitro_event_t *)event {
+    if (_callback != NULL && event != NULL) {
+        _callback(event, _userdata);
+    }
+}
+
+- (void)handleCreateNode:(uint32_t)nodeId primitive:(vitro_primitive_t)prim {
+    if (nodeId == 0) {
+        return;
+    }
+
+    VitroNodeEntry *entry = [[VitroNodeEntry alloc] init];
+    entry.nodeId = nodeId;
+    entry.primitive = prim;
+    entry.parentId = 0;
+    entry.childIds = [NSMutableArray array];
+    entry.visible = YES;
+    entry.fontSize = 14.0;
+    entry.fontWeight = NSFontWeightRegular;
+
+    switch (prim) {
+        case VITRO_PRIM_WINDOW: {
+            NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                      NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+            NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                        styleMask:style
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+            win.releasedWhenClosed = NO;
+            win.acceptsMouseMovedEvents = YES;
+            win.titlebarAppearsTransparent = NO;
+            win.backgroundColor = [NSColor whiteColor];
+            win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+
+            VitroFlippedView *root = [[VitroFlippedView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
+            root.nodeId = nodeId;
+            root.driver = self;
+            root.bgColor = [NSColor whiteColor];
+            win.contentView = root;
+
+            VitroWindowDelegate *del = [[VitroWindowDelegate alloc] init];
+            del.nodeId = nodeId;
+            del.driver = self;
+            win.delegate = del;
+
+            entry.window = win;
+            entry.windowDelegate = del;
+            entry.view = root;
+            entry.containerView = root;
+            break;
+        }
+        case VITRO_PRIM_VIEW: {
+            VitroFlippedView *v = [[VitroFlippedView alloc] initWithFrame:NSZeroRect];
+            v.nodeId = nodeId;
+            v.driver = self;
+            entry.view = v;
+            entry.containerView = v;
+            break;
+        }
+        case VITRO_PRIM_TEXT: {
+            VitroTextField *tf = [[VitroTextField alloc] initWithFrame:NSZeroRect];
+            tf.nodeId = nodeId;
+            tf.driver = self;
+            tf.editable = NO;
+            tf.selectable = NO;
+            tf.bordered = NO;
+            tf.bezeled = NO;
+            tf.drawsBackground = NO;
+            tf.wantsLayer = YES;
+            tf.lineBreakMode = NSLineBreakByWordWrapping;
+            tf.usesSingleLineMode = NO;
+            tf.maximumNumberOfLines = 0;
+            tf.font = [NSFont systemFontOfSize:14.0];
+            tf.textColor = [NSColor blackColor];
+            tf.stringValue = @"";
+            entry.view = tf;
+            break;
+        }
+        case VITRO_PRIM_TEXT_INPUT: {
+            VitroTextInputView *ti = [[VitroTextInputView alloc] initWithFrame:NSZeroRect];
+            ti.nodeId = nodeId;
+            ti.driver = self;
+            entry.view = ti;
+            break;
+        }
+        case VITRO_PRIM_IMAGE: {
+            VitroImageView *iv = [[VitroImageView alloc] initWithFrame:NSZeroRect];
+            iv.nodeId = nodeId;
+            iv.driver = self;
+            entry.view = iv;
+            break;
+        }
+        case VITRO_PRIM_SCROLL_VIEW: {
+            VitroScrollView *sv = [[VitroScrollView alloc] initWithFrame:NSZeroRect];
+            sv.nodeId = nodeId;
+            sv.driver = self;
+            sv.flippedDocumentView.nodeId = nodeId;
+            sv.flippedDocumentView.driver = self;
+            entry.view = sv;
+            entry.containerView = sv.flippedDocumentView;
+            break;
+        }
+        case VITRO_PRIM_CANVAS: {
+            VitroCanvasView *cv = [[VitroCanvasView alloc] initWithFrame:NSZeroRect];
+            cv.nodeId = nodeId;
+            cv.driver = self;
+            entry.view = cv;
+            break;
+        }
+    }
+
+    _nodes[@(nodeId)] = entry;
+}
+
+- (void)applyCommonLayerProp:(const vitro_prop_t *)prop toView:(NSView *)view {
+    if (view == nil) {
+        return;
+    }
+    if (view.layer == nil) {
+        view.wantsLayer = YES;
+    }
+    if (vitro_key_equals(prop, "opacity")) {
+        double op = vitro_number_from_val(&prop->value, 1.0);
+        if (op < 0.0) op = 0.0;
+        if (op > 1.0) op = 1.0;
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            fv.baseOpacity = (CGFloat)op;
+            view.alphaValue = fv.isPressed ? ((CGFloat)op * 0.85) : (CGFloat)op;
+        } else {
+            view.alphaValue = (CGFloat)op;
+        }
+    } else if (vitro_key_equals(prop, "visible")) {
+        view.hidden = !vitro_bool_from_val(&prop->value, YES);
+    } else if (vitro_key_equals(prop, "clip")) {
+        view.layer.masksToBounds = vitro_bool_from_val(&prop->value, NO);
+    } else if (vitro_key_equals(prop, "background_color")) {
+        NSColor *c = vitro_color_from_val(&prop->value);
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            ((VitroFlippedView *)view).bgColor = c;
+            [view setNeedsDisplay:YES];
+            if (view.window != nil) {
+                [view.window invalidateCursorRectsForView:view];
+            }
+        } else {
+            view.layer.backgroundColor = c ? c.CGColor : nil;
+        }
+    } else if (vitro_key_equals(prop, "border_color")) {
+        NSColor *c = vitro_color_from_val(&prop->value);
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            ((VitroFlippedView *)view).borderColor = c;
+            [view setNeedsDisplay:YES];
+        } else {
+            view.layer.borderColor = c ? c.CGColor : nil;
+        }
+    } else if (vitro_key_equals(prop, "border_width")) {
+        double bw = vitro_number_from_val(&prop->value, 0.0);
+        if (bw < 0.0) bw = 0.0;
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            ((VitroFlippedView *)view).borderWidth = (CGFloat)bw;
+            [view setNeedsDisplay:YES];
+        } else {
+            view.layer.borderWidth = (CGFloat)bw;
+        }
+    } else if (vitro_key_equals(prop, "border_radius")) {
+        double br = vitro_number_from_val(&prop->value, 0.0);
+        if (br < 0.0) br = 0.0;
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            ((VitroFlippedView *)view).cornerRadius = (CGFloat)br;
+            [view setNeedsDisplay:YES];
+            if (view.window != nil) {
+                [view.window invalidateCursorRectsForView:view];
+            }
+        } else {
+            view.layer.cornerRadius = (CGFloat)br;
+        }
+    } else if (vitro_key_equals(prop, "shadow_opacity")) {
+        double sop = vitro_number_from_val(&prop->value, 0.0);
+        if (sop < 0.0) sop = 0.0;
+        if (sop > 1.0) sop = 1.0;
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            fv.shadowOpacity = (float)sop;
+            fv.hasExplicitShadowOpacity = YES;
+            [view setNeedsDisplay:YES];
+        } else {
+            view.layer.shadowColor = [NSColor blackColor].CGColor;
+            view.layer.shadowOpacity = (float)sop;
+        }
+    } else if (vitro_key_equals(prop, "shadow_radius")) {
+        double sr = vitro_number_from_val(&prop->value, 6.0);
+        if (sr < 0.0) sr = 0.0;
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            fv.shadowRadius = (CGFloat)sr;
+            fv.hasExplicitShadowRadius = YES;
+            [view setNeedsDisplay:YES];
+        } else {
+            view.layer.shadowRadius = (CGFloat)sr;
+        }
+    } else if (vitro_key_equals(prop, "shadow_offset_y")) {
+        double soy = vitro_number_from_val(&prop->value, 2.0);
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            fv.shadowOffsetY = (CGFloat)soy;
+            fv.hasExplicitShadowOffsetY = YES;
+            [view setNeedsDisplay:YES];
+        } else {
+            view.layer.shadowOffset = CGSizeMake(0.0, -(CGFloat)soy);
+        }
+    } else if (vitro_key_equals(prop, "a11y_label")) {
+        NSString *label = vitro_string_from_val(&prop->value);
+        view.accessibilityLabel = label;
+        if (label != nil) {
+            view.accessibilityElement = YES;
+        }
+    } else if (vitro_key_equals(prop, "a11y_role")) {
+        NSString *roleStr = vitro_string_from_val(&prop->value);
+        NSAccessibilityRole role = NSAccessibilityGroupRole;
+        if ([roleStr isEqualToString:@"button"]) {
+            role = NSAccessibilityButtonRole;
+        } else if ([roleStr isEqualToString:@"heading"] || [roleStr isEqualToString:@"text"]) {
+            role = NSAccessibilityStaticTextRole;
+        } else if ([roleStr isEqualToString:@"textbox"]) {
+            role = NSAccessibilityTextFieldRole;
+        } else if ([roleStr isEqualToString:@"checkbox"]) {
+            role = NSAccessibilityCheckBoxRole;
+        } else if ([roleStr isEqualToString:@"list"]) {
+            role = NSAccessibilityListRole;
+        } else if ([roleStr isEqualToString:@"dialog"]) {
+            role = NSAccessibilitySheetRole;
+        } else if ([roleStr isEqualToString:@"image"]) {
+            role = NSAccessibilityImageRole;
+        } else if ([roleStr isEqualToString:@"scroll_area"]) {
+            role = NSAccessibilityScrollAreaRole;
+        }
+        view.accessibilityRole = role;
+        view.accessibilityElement = YES;
+    }
+}
+
+- (void)handleUpdateProps:(uint32_t)nodeId
+                    props:(const vitro_prop_t *)props
+                    count:(uint16_t)count {
+    VitroNodeEntry *entry = _nodes[@(nodeId)];
+    if (entry == nil || props == NULL) {
+        return;
+    }
+
+    BOOL fontDirty = NO;
+    BOOL scrollDirty = NO;
+
+    for (uint16_t i = 0; i < count; i++) {
+        const vitro_prop_t *p = &props[i];
+
+        if (entry.primitive == VITRO_PRIM_WINDOW && entry.window != nil) {
+            if (vitro_key_equals(p, "title")) {
+                NSString *t = vitro_string_from_val(&p->value);
+                if (t != nil) {
+                    entry.window.title = t;
+                }
+            } else if (vitro_key_equals(p, "resizable")) {
+                BOOL res = vitro_bool_from_val(&p->value, YES);
+                if (res) {
+                    entry.window.styleMask |= NSWindowStyleMaskResizable;
+                } else {
+                    entry.window.styleMask &= ~NSWindowStyleMaskResizable;
+                }
+            } else if (vitro_key_equals(p, "visible")) {
+                BOOL vis = vitro_bool_from_val(&p->value, YES);
+                entry.visible = vis;
+                if (vis) {
+                    [_windowsToShow addObject:entry];
+                } else {
+                    [entry.window orderOut:nil];
+                }
+            } else if (vitro_key_equals(p, "background_color")) {
+                NSColor *c = vitro_color_from_val(&p->value);
+                NSColor *fill = c ?: [NSColor whiteColor];
+                double lum = 1.0;
+                if (p->value.type == VITRO_VAL_RGBA) {
+                    double r = (double)p->value.as.rgba_val.r / 255.0;
+                    double g = (double)p->value.as.rgba_val.g / 255.0;
+                    double b = (double)p->value.as.rgba_val.b / 255.0;
+                    lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                }
+                NSAppearanceName appName = (lum < 0.45)
+                    ? NSAppearanceNameDarkAqua
+                    : NSAppearanceNameAqua;
+                entry.window.appearance = [NSAppearance appearanceNamed:appName];
+                entry.window.backgroundColor = fill;
+                if ([entry.view isKindOfClass:[VitroFlippedView class]]) {
+                    ((VitroFlippedView *)entry.view).bgColor = fill;
+                    [entry.view setNeedsDisplay:YES];
+                }
+            }
+            continue;
+        }
+
+        [self applyCommonLayerProp:p toView:entry.view];
+
+        switch (entry.primitive) {
+            case VITRO_PRIM_TEXT: {
+                VitroTextField *tf = (VitroTextField *)entry.view;
+                if (vitro_key_equals(p, "content")) {
+                    NSString *s = vitro_string_from_val(&p->value);
+                    tf.stringValue = s ?: @"";
+                } else if (vitro_key_equals(p, "font_family")) {
+                    entry.fontFamily = vitro_string_from_val(&p->value);
+                    fontDirty = YES;
+                } else if (vitro_key_equals(p, "font_size")) {
+                    entry.fontSize = (CGFloat)vitro_number_from_val(&p->value, 14.0);
+                    fontDirty = YES;
+                } else if (vitro_key_equals(p, "font_weight")) {
+                    entry.fontWeight = vitro_ns_font_weight(&p->value);
+                    fontDirty = YES;
+                } else if (vitro_key_equals(p, "color")) {
+                    NSColor *c = vitro_color_from_val(&p->value);
+                    tf.textColor = c ?: [NSColor blackColor];
+                } else if (vitro_key_equals(p, "align")) {
+                    NSString *a = vitro_string_from_val(&p->value);
+                    if ([a isEqualToString:@"center"]) {
+                        tf.alignment = NSTextAlignmentCenter;
+                    } else if ([a isEqualToString:@"right"]) {
+                        tf.alignment = NSTextAlignmentRight;
+                    } else {
+                        tf.alignment = NSTextAlignmentLeft;
+                    }
+                } else if (vitro_key_equals(p, "max_lines")) {
+                    if (p->value.type == VITRO_VAL_INT64 && p->value.as.int64_val > 0) {
+                        tf.maximumNumberOfLines = (NSInteger)p->value.as.int64_val;
+                    } else {
+                        tf.maximumNumberOfLines = 0;
+                    }
+                } else if (vitro_key_equals(p, "selectable")) {
+                    tf.selectable = vitro_bool_from_val(&p->value, NO);
+                }
+                break;
+            }
+            case VITRO_PRIM_TEXT_INPUT: {
+                VitroTextInputView *ti = (VitroTextInputView *)entry.view;
+                if (vitro_key_equals(p, "value")) {
+                    [ti setControlledValue:vitro_string_from_val(&p->value)];
+                } else if (vitro_key_equals(p, "placeholder")) {
+                    ti.placeholderText = vitro_string_from_val(&p->value) ?: @"";
+                    [ti applyPlaceholder];
+                } else if (vitro_key_equals(p, "placeholder_color")) {
+                    ti.placeholderColor = vitro_color_from_val(&p->value);
+                    [ti applyPlaceholder];
+                } else if (vitro_key_equals(p, "font_family")) {
+                    entry.fontFamily = vitro_string_from_val(&p->value);
+                    fontDirty = YES;
+                } else if (vitro_key_equals(p, "font_size")) {
+                    entry.fontSize = (CGFloat)vitro_number_from_val(&p->value, 14.0);
+                    fontDirty = YES;
+                } else if (vitro_key_equals(p, "color")) {
+                    ti.inputColor = vitro_color_from_val(&p->value) ?: [NSColor blackColor];
+                    ti.field.textColor = ti.inputColor;
+                    ti.textView.textColor = ti.inputColor;
+                    ti.textView.insertionPointColor = ti.inputColor;
+                } else if (vitro_key_equals(p, "multiline")) {
+                    BOOL ml = vitro_bool_from_val(&p->value, NO);
+                    if (ml != ti.isMultiline) {
+                        [ti rebuildControlWithMultiline:ml secure:ti.isSecure];
+                    }
+                } else if (vitro_key_equals(p, "secure")) {
+                    BOOL sec = vitro_bool_from_val(&p->value, NO);
+                    if (sec != ti.isSecure) {
+                        [ti rebuildControlWithMultiline:ti.isMultiline secure:sec];
+                    }
+                } else if (vitro_key_equals(p, "disabled")) {
+                    ti.isDisabled = vitro_bool_from_val(&p->value, NO);
+                    ti.field.enabled = !ti.isDisabled;
+                    ti.textView.editable = !ti.isDisabled;
+                } else if (vitro_key_equals(p, "max_length")) {
+                    if (p->value.type == VITRO_VAL_INT64 && p->value.as.int64_val >= 0) {
+                        ti.maxLength = (NSInteger)p->value.as.int64_val;
+                    } else {
+                        ti.maxLength = -1;
+                    }
+                } else if (vitro_key_equals(p, "background_color")) {
+                    ti.field.drawsBackground = NO;
+                    ti.textView.drawsBackground = NO;
+                    ti.scrollView.drawsBackground = NO;
+                }
+                break;
+            }
+            case VITRO_PRIM_IMAGE: {
+                VitroImageView *iv = (VitroImageView *)entry.view;
+                if (vitro_key_equals(p, "source")) {
+                    [iv setImageFromSource:vitro_string_from_val(&p->value)];
+                } else if (vitro_key_equals(p, "fit")) {
+                    NSString *f = vitro_string_from_val(&p->value);
+                    if ([f isEqualToString:@"cover"]) {
+                        iv.fitMode = VitroImageFitCover;
+                    } else if ([f isEqualToString:@"fill"]) {
+                        iv.fitMode = VitroImageFitFill;
+                    } else if ([f isEqualToString:@"none"]) {
+                        iv.fitMode = VitroImageFitNone;
+                    } else {
+                        iv.fitMode = VitroImageFitContain;
+                    }
+                }
+                break;
+            }
+            case VITRO_PRIM_SCROLL_VIEW: {
+                VitroScrollView *sv = (VitroScrollView *)entry.view;
+                if (vitro_key_equals(p, "show_scrollbars")) {
+                    sv.showScrollbars = vitro_bool_from_val(&p->value, YES);
+                    [sv updateScrollerVisibility];
+                } else if (vitro_key_equals(p, "direction")) {
+                    NSString *d = vitro_string_from_val(&p->value);
+                    if ([d isEqualToString:@"horizontal"]) {
+                        sv.allowHorizontal = YES;
+                        sv.allowVertical = NO;
+                    } else if ([d isEqualToString:@"both"]) {
+                        sv.allowHorizontal = YES;
+                        sv.allowVertical = YES;
+                    } else {
+                        sv.allowHorizontal = NO;
+                        sv.allowVertical = YES;
+                    }
+                    [sv updateScrollerVisibility];
+                } else if (vitro_key_equals(p, "content_width")) {
+                    sv.contentWidth = (CGFloat)vitro_number_from_val(&p->value, 0.0);
+                    [sv updateDocumentSize];
+                } else if (vitro_key_equals(p, "content_height")) {
+                    sv.contentHeight = (CGFloat)vitro_number_from_val(&p->value, 0.0);
+                    [sv updateDocumentSize];
+                } else if (vitro_key_equals(p, "scroll_x") || vitro_key_equals(p, "scroll_y")) {
+                    scrollDirty = YES;
+                }
+                break;
+            }
+            case VITRO_PRIM_CANVAS: {
+                VitroCanvasView *cv = (VitroCanvasView *)entry.view;
+                if (vitro_key_equals(p, "commands")) {
+                    if (p->value.type == VITRO_VAL_BINARY && p->value.as.binary_val.data != NULL &&
+                        p->value.as.binary_val.len > 0) {
+                        cv.commandsData = [NSData dataWithBytes:p->value.as.binary_val.data
+                                                         length:p->value.as.binary_val.len];
+                    } else {
+                        cv.commandsData = nil;
+                    }
+                    [cv setNeedsDisplay:YES];
+                } else if (vitro_key_equals(p, "antialias")) {
+                    cv.antialias = vitro_bool_from_val(&p->value, YES);
+                    [cv setNeedsDisplay:YES];
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    if (fontDirty) {
+        NSFont *font = vitro_make_ns_font(entry.fontFamily, entry.fontSize, entry.fontWeight);
+        if (entry.primitive == VITRO_PRIM_TEXT) {
+            ((VitroTextField *)entry.view).font = font;
+        } else if (entry.primitive == VITRO_PRIM_TEXT_INPUT) {
+            VitroTextInputView *ti = (VitroTextInputView *)entry.view;
+            ti.inputFont = font;
+            ti.field.font = font;
+            ti.textView.font = font;
+            [ti applyPlaceholder];
+            [ti setNeedsLayout:YES];
+        }
+    }
+
+    if (scrollDirty && entry.primitive == VITRO_PRIM_SCROLL_VIEW) {
+        VitroScrollView *sv = (VitroScrollView *)entry.view;
+        NSPoint target = sv.contentView.bounds.origin;
+        for (uint16_t i = 0; i < count; i++) {
+            const vitro_prop_t *p = &props[i];
+            if (vitro_key_equals(p, "scroll_x")) {
+                target.x = (CGFloat)vitro_number_from_val(&p->value, target.x);
+            } else if (vitro_key_equals(p, "scroll_y")) {
+                target.y = (CGFloat)vitro_number_from_val(&p->value, target.y);
+            }
+        }
+        sv.suppressScrollEvent = YES;
+        [sv.contentView scrollToPoint:target];
+        [sv reflectScrolledClipView:sv.contentView];
+        sv.suppressScrollEvent = NO;
+    }
+}
+
+- (void)syncFrameForEntry:(VitroNodeEntry *)entry {
+    if (entry == nil || entry.view == nil || entry.primitive == VITRO_PRIM_WINDOW) {
+        return;
+    }
+
+    CGFloat localX = entry.absX;
+    CGFloat localY = entry.absY;
+    if (entry.parentId != 0) {
+        VitroNodeEntry *parent = _nodes[@(entry.parentId)];
+        if (parent != nil && parent.primitive != VITRO_PRIM_WINDOW) {
+            localX -= parent.absX;
+            localY -= parent.absY;
+        }
+    }
+
+    CGFloat localW = (entry.absW > 0.0 && isfinite(entry.absW)) ? entry.absW : 0.0;
+    CGFloat localH = (entry.absH > 0.0 && isfinite(entry.absH)) ? entry.absH : 0.0;
+    if (entry.primitive == VITRO_PRIM_TEXT) {
+        if (localW > 0.0) {
+            localW += 2.0;
+        }
+        if (localH > 0.0) {
+            localH += 2.0;
+        }
+    }
+
+    entry.view.frame = NSMakeRect(localX, localY, localW, localH);
+}
+
+- (void)handleSetFrame:(uint32_t)nodeId x:(float)x y:(float)y w:(float)w h:(float)h {
+    VitroNodeEntry *entry = _nodes[@(nodeId)];
+    if (entry == nil) {
+        return;
+    }
+    CGFloat cw = (w > 0.0f && isfinite(w)) ? (CGFloat)w : 0.0;
+    CGFloat ch = (h > 0.0f && isfinite(h)) ? (CGFloat)h : 0.0;
+
+    if (entry.primitive == VITRO_PRIM_WINDOW && entry.window != nil) {
+        entry.absX = 0.0;
+        entry.absY = 0.0;
+        entry.absW = cw;
+        entry.absH = ch;
+        NSSize cur = entry.window.contentView ? entry.window.contentView.bounds.size : NSZeroSize;
+        if (fabs(cur.width - cw) > 0.5 || fabs(cur.height - ch) > 0.5) {
+            entry.windowDelegate.suppressResize = YES;
+            [entry.window setContentSize:NSMakeSize(cw, ch)];
+            entry.windowDelegate.suppressResize = NO;
+        }
+        if (entry.visible && !entry.hasShown) {
+            [_windowsToShow addObject:entry];
+        }
+        return;
+    }
+
+    CGFloat cx = isfinite(x) ? (CGFloat)x : 0.0;
+    CGFloat cy = isfinite(y) ? (CGFloat)y : 0.0;
+    BOOL posChanged = (entry.absX != cx || entry.absY != cy);
+
+    entry.absX = cx;
+    entry.absY = cy;
+    entry.absW = cw;
+    entry.absH = ch;
+
+    [self syncFrameForEntry:entry];
+
+    if (posChanged && entry.childIds.count > 0) {
+        for (NSNumber *cid in entry.childIds) {
+            VitroNodeEntry *child = _nodes[cid];
+            if (child != nil) {
+                [self syncFrameForEntry:child];
+            }
+        }
+    }
+}
+
+- (void)handleInsertChild:(uint32_t)parentId child:(uint32_t)childId index:(uint32_t)index {
+    VitroNodeEntry *parent = _nodes[@(parentId)];
+    VitroNodeEntry *child = _nodes[@(childId)];
+    if (parent == nil || child == nil || parent.containerView == nil || child.view == nil) {
+        return;
+    }
+
+    if (child.parentId != 0 && child.parentId != parentId) {
+        VitroNodeEntry *oldParent = _nodes[@(child.parentId)];
+        if (oldParent != nil) {
+            [oldParent.childIds removeObject:@(childId)];
+        }
+    }
+    [parent.childIds removeObject:@(childId)];
+    if (index >= parent.childIds.count) {
+        [parent.childIds addObject:@(childId)];
+    } else {
+        [parent.childIds insertObject:@(childId) atIndex:index];
+    }
+    child.parentId = parentId;
+
+    if (child.view.superview != nil) {
+        [child.view removeFromSuperview];
+    }
+
+    NSView *container = parent.containerView;
+    NSArray<NSView *> *subs = container.subviews;
+    if (index >= subs.count) {
+        [container addSubview:child.view];
+    } else if (index == 0) {
+        [container addSubview:child.view positioned:NSWindowBelow relativeTo:subs.firstObject];
+    } else {
+        [container addSubview:child.view positioned:NSWindowAbove relativeTo:subs[index - 1]];
+    }
+
+    [self syncFrameForEntry:child];
+}
+
+- (void)handleRemoveNode:(uint32_t)parentId child:(uint32_t)childId {
+    VitroNodeEntry *parent = _nodes[@(parentId)];
+    VitroNodeEntry *child = _nodes[@(childId)];
+    if (parent != nil) {
+        [parent.childIds removeObject:@(childId)];
+    }
+    if (child == nil) {
+        return;
+    }
+    if (parent == nil || child.parentId == parentId) {
+        child.parentId = 0;
+    }
+    if (child.view == nil) {
+        return;
+    }
+    if (parent == nil || child.view.superview == parent.containerView) {
+        [child.view removeFromSuperview];
+    }
+}
+
+- (void)handleDestroyNode:(uint32_t)nodeId {
+    VitroNodeEntry *entry = _nodes[@(nodeId)];
+    if (entry == nil) {
+        return;
+    }
+    [_windowsToShow removeObject:entry];
+
+    if (entry.parentId != 0) {
+        VitroNodeEntry *parent = _nodes[@(entry.parentId)];
+        if (parent != nil) {
+            [parent.childIds removeObject:@(nodeId)];
+        }
+        entry.parentId = 0;
+    }
+    for (NSNumber *cid in entry.childIds) {
+        VitroNodeEntry *child = _nodes[cid];
+        if (child != nil && child.parentId == nodeId) {
+            child.parentId = 0;
+        }
+    }
+    [entry.childIds removeAllObjects];
+
+    if (entry.window != nil) {
+        entry.window.delegate = nil;
+        entry.windowDelegate.driver = nil;
+        [entry.window close];
+        entry.window = nil;
+        entry.windowDelegate = nil;
+    }
+    if (entry.view != nil) {
+        [entry.view removeFromSuperview];
+        entry.view = nil;
+    }
+    entry.containerView = nil;
+    [_nodes removeObjectForKey:@(nodeId)];
+}
+
+- (void)handleCommitBatch {
+    if (_windowsToShow.count > 0) {
+        for (VitroNodeEntry *entry in _windowsToShow) {
+            if (entry.window != nil && entry.visible) {
+                if (!entry.hasShown) {
+                    [entry.window center];
+                    entry.hasShown = YES;
+                }
+                [entry.window makeKeyAndOrderFront:nil];
+                [NSApp activate];
+            }
+        }
+        [_windowsToShow removeAllObjects];
+    }
+}
+
+static int vitro_driver_op_cb(const vitro_op_t *op, void *userdata) {
+    VitroAppKitDriver *driver = (__bridge VitroAppKitDriver *)userdata;
+    switch (op->type) {
+        case VITRO_OP_CREATE_NODE:
+            [driver handleCreateNode:op->as.create_node.node_id
+                           primitive:op->as.create_node.primitive];
+            break;
+        case VITRO_OP_UPDATE_PROPS:
+            [driver handleUpdateProps:op->as.update_props.node_id
+                                props:op->as.update_props.props
+                                count:op->as.update_props.prop_count];
+            break;
+        case VITRO_OP_SET_FRAME:
+            [driver handleSetFrame:op->as.set_frame.node_id
+                                 x:op->as.set_frame.x
+                                 y:op->as.set_frame.y
+                                 w:op->as.set_frame.w
+                                 h:op->as.set_frame.h];
+            break;
+        case VITRO_OP_INSERT_CHILD:
+            [driver handleInsertChild:op->as.insert_child.parent_id
+                                child:op->as.insert_child.child_id
+                                index:op->as.insert_child.index];
+            break;
+        case VITRO_OP_REMOVE_NODE:
+            [driver handleRemoveNode:op->as.remove_node.parent_id
+                               child:op->as.remove_node.child_id];
+            break;
+        case VITRO_OP_DESTROY_NODE:
+            [driver handleDestroyNode:op->as.destroy_node.node_id];
+            break;
+        case VITRO_OP_COMMIT_BATCH:
+            [driver handleCommitBatch];
+            break;
+    }
+    return 0;
+}
+
+- (int)applyBatchBytes:(const uint8_t *)buf length:(size_t)len {
+    return vitro_protocol_decode_batch(buf, len, vitro_driver_op_cb, (__bridge void *)self);
+}
+
+@end
+
+int vitro_appkit_apply_batch(VitroAppKitDriver *driver, const uint8_t *buf, size_t len) {
+    if (driver == nil) {
+        return VITRO_ERR_NULL_ARG;
+    }
+    return [driver applyBatchBytes:buf length:len];
+}

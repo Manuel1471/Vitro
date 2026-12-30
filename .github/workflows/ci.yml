@@ -1,0 +1,122 @@
+name: Vitro CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  macos:
+    name: macOS (AppKit + CoreText)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Erlang/OTP & Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+
+      - name: Build macOS native host & NIF
+        run: make -C c_src all
+
+      - name: Verify macOS host binary
+        run: ./priv/vitro_macos_host --version
+
+      - name: Run C ASan/UBSan protocol tests & fuzzer
+        run: make -C c_src test_c
+
+      - name: Check formatting
+        run: mix format --check-formatted
+
+      - name: Compile with warnings as errors
+        run: mix compile --warnings-as-errors
+
+      - name: Run test suite
+        run: mix test
+
+      - name: Run Phase 1 benchmark
+        run: mix run bench/phase1_bench.exs
+
+  linux:
+    name: Linux (GTK4 + Pango/Cairo)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Erlang/OTP & Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+
+      - name: Install GTK4 & Pango dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libpango1.0-dev libcairo2-dev pkg-config
+
+      - name: Build Linux native host & NIF
+        run: make -C c_src/linux all
+
+      - name: Verify Linux host binary
+        run: ./priv/vitro_linux_host --version
+
+      - name: Run C ASan/UBSan protocol tests & fuzzer
+        run: |
+          sudo apt-get install -y clang
+          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -Ic_src -o priv/test_protocol c_src/test_protocol.c c_src/vitro_protocol.c -lm && ./priv/test_protocol && rm -f priv/test_protocol
+
+      - name: Check formatting
+        run: mix format --check-formatted
+
+      - name: Compile with warnings as errors
+        run: mix compile --warnings-as-errors
+
+      - name: Run test suite
+        run: mix test
+
+  windows:
+    name: Windows (Win32 + DirectWrite/GDI)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Erlang/OTP & Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+
+      - name: Set up MinGW-w64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            make
+
+      - name: Resolve ERTS include directory
+        shell: pwsh
+        run: |
+          $erts = elixir -e 'IO.puts(Path.join(:code.root_dir(), "erts-#{:erlang.system_info(:version)}/include"))'
+          "ERTS_INCLUDE_DIR=$erts" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Windows native host & NIF
+        shell: msys2 {0}
+        run: make -C c_src/windows all
+
+      - name: Verify Windows host binary
+        shell: bash
+        run: ./priv/vitro_windows_host.exe --version
+
+      - name: Compile with warnings as errors
+        run: mix compile --warnings-as-errors
+
+      - name: Run test suite
+        run: mix test

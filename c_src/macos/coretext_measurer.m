@@ -1,0 +1,305 @@
+#include "coretext_measurer.h"
+
+#import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreText/CoreText.h>
+#include <math.h>
+#include <string.h>
+
+static CGFloat vitro_ct_weight_value(uint8_t weight) {
+    switch (weight) {
+        case VITRO_FONT_WEIGHT_BOLD:
+            return 0.4;
+        case VITRO_FONT_WEIGHT_MEDIUM:
+            return 0.23;
+        case VITRO_FONT_WEIGHT_LIGHT:
+            return -0.4;
+        case VITRO_FONT_WEIGHT_SEMIBOLD:
+            return 0.3;
+        case VITRO_FONT_WEIGHT_REGULAR:
+        default:
+            return 0.0;
+    }
+}
+
+static bool vitro_is_system_family(const char *family, size_t len) {
+    if (family == NULL || len == 0) {
+        return true;
+    }
+    return (len == 6 && memcmp(family, "system", 6) == 0);
+}
+
+static CTFontRef vitro_create_ct_font(
+    const char *family,
+    size_t family_len,
+    CGFloat size,
+    uint8_t weight
+) {
+    CTFontRef base = NULL;
+
+    if (vitro_is_system_family(family, family_len)) {
+        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+    } else {
+        CFStringRef fam_str = CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            (const UInt8 *)family,
+            (CFIndex)family_len,
+            kCFStringEncodingUTF8,
+            false
+        );
+        if (fam_str != NULL) {
+            base = CTFontCreateWithName(fam_str, size, NULL);
+            CFRelease(fam_str);
+        }
+        if (base == NULL) {
+            base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+        }
+    }
+
+    if (base == NULL || weight == VITRO_FONT_WEIGHT_REGULAR) {
+        return base;
+    }
+
+    CTFontRef weighted = NULL;
+    CGFloat ct_weight = vitro_ct_weight_value(weight);
+    CFNumberRef weight_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberCGFloatType, &ct_weight);
+    if (weight_num != NULL) {
+        const void *trait_keys[] = {kCTFontWeightTrait};
+        const void *trait_vals[] = {weight_num};
+        CFDictionaryRef traits = CFDictionaryCreate(
+            kCFAllocatorDefault,
+            trait_keys,
+            trait_vals,
+            1,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks
+        );
+        if (traits != NULL) {
+            const void *attr_keys[] = {kCTFontTraitsAttribute};
+            const void *attr_vals[] = {traits};
+            CFDictionaryRef attrs = CFDictionaryCreate(
+                kCFAllocatorDefault,
+                attr_keys,
+                attr_vals,
+                1,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks
+            );
+            if (attrs != NULL) {
+                CTFontDescriptorRef desc = CTFontDescriptorCreateWithAttributes(attrs);
+                if (desc != NULL) {
+                    weighted = CTFontCreateCopyWithAttributes(base, size, NULL, desc);
+                    CFRelease(desc);
+                }
+                CFRelease(attrs);
+            }
+            CFRelease(traits);
+        }
+        CFRelease(weight_num);
+    }
+
+    if (weight == VITRO_FONT_WEIGHT_BOLD || weight == VITRO_FONT_WEIGHT_SEMIBOLD) {
+        CTFontRef source = (weighted != NULL) ? weighted : base;
+        CTFontSymbolicTraits sym = CTFontGetSymbolicTraits(source);
+        if ((sym & kCTFontTraitBold) == 0) {
+            CTFontRef bold_font = CTFontCreateCopyWithSymbolicTraits(
+                base,
+                size,
+                NULL,
+                kCTFontTraitBold,
+                kCTFontTraitBold
+            );
+            if (bold_font != NULL) {
+                if (weighted != NULL) {
+                    CFRelease(weighted);
+                }
+                weighted = bold_font;
+            }
+        }
+    }
+
+    if (weighted != NULL) {
+        CFRelease(base);
+        return weighted;
+    }
+
+    return base;
+}
+
+static void vitro_measure_single(const vitro_text_query_t *q, vitro_text_result_t *out) {
+    double font_size = (q->font_size > 0.0 && isfinite(q->font_size)) ? q->font_size : 14.0;
+    double line_height = (q->line_height > 0.0 && isfinite(q->line_height)) ? q->line_height : 1.2;
+
+    CTFontRef font = vitro_create_ct_font(
+        q->font_family,
+        q->font_family_len,
+        (CGFloat)font_size,
+        q->font_weight
+    );
+    double ascent = (font != NULL) ? (double)CTFontGetAscent(font) : (font_size * 0.8);
+
+    if (q->text == NULL || q->text_len == 0) {
+        out->width = 0.0;
+        out->height = font_size * line_height;
+        out->baseline = ascent;
+        out->line_count = 1;
+        if (font != NULL) {
+            CFRelease(font);
+        }
+        return;
+    }
+
+    CFStringRef text_str = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        (const UInt8 *)q->text,
+        (CFIndex)q->text_len,
+        kCFStringEncodingUTF8,
+        false
+    );
+    if (text_str == NULL) {
+        text_str = CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            (const UInt8 *)q->text,
+            (CFIndex)q->text_len,
+            kCFStringEncodingISOLatin1,
+            false
+        );
+    }
+
+    if (text_str == NULL || CFStringGetLength(text_str) == 0) {
+        out->width = 0.0;
+        out->height = font_size * line_height;
+        out->baseline = ascent;
+        out->line_count = 1;
+        if (text_str != NULL) {
+            CFRelease(text_str);
+        }
+        if (font != NULL) {
+            CFRelease(font);
+        }
+        return;
+    }
+
+    CGFloat min_line_h = (CGFloat)(font_size * line_height);
+    CTParagraphStyleSetting para_settings[] = {
+        {kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &min_line_h}
+    };
+    CTParagraphStyleRef para_style = CTParagraphStyleCreate(para_settings, 1);
+
+    CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(
+        kCFAllocatorDefault,
+        2,
+        &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks
+    );
+    if (attrs != NULL) {
+        if (font != NULL) {
+            CFDictionarySetValue(attrs, kCTFontAttributeName, font);
+        }
+        if (para_style != NULL) {
+            CFDictionarySetValue(attrs, kCTParagraphStyleAttributeName, para_style);
+        }
+    }
+
+    CFAttributedStringRef attr_str = CFAttributedStringCreate(kCFAllocatorDefault, text_str, attrs);
+    CTFramesetterRef framesetter = (attr_str != NULL)
+        ? CTFramesetterCreateWithAttributedString(attr_str)
+        : NULL;
+
+    if (framesetter == NULL) {
+        out->width = 0.0;
+        out->height = font_size * line_height;
+        out->baseline = ascent;
+        out->line_count = 1;
+    } else {
+        bool unconstrained = (q->max_width < 0.0 || !isfinite(q->max_width));
+        CGFloat max_w = unconstrained ? CGFLOAT_MAX : (CGFloat)q->max_width;
+        if (!unconstrained && max_w <= 0.0) {
+            max_w = 1.0;
+        }
+
+        CFRange fit_range = CFRangeMake(0, 0);
+        CGSize suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter,
+            CFRangeMake(0, 0),
+            NULL,
+            CGSizeMake(max_w, CGFLOAT_MAX),
+            &fit_range
+        );
+
+        CGFloat path_w = unconstrained ? (ceil(suggested.width) + 2.0) : max_w;
+        if (path_w < 1.0) {
+            path_w = 1.0;
+        }
+
+        CGPathRef path = CGPathCreateWithRect(CGRectMake(0.0, 0.0, path_w, 1000000.0), NULL);
+        CTFrameRef frame = (path != NULL)
+            ? CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, NULL)
+            : NULL;
+
+        CFIndex line_count = 1;
+        if (frame != NULL) {
+            CFArrayRef lines = CTFrameGetLines(frame);
+            if (lines != NULL) {
+                CFIndex count = CFArrayGetCount(lines);
+                if (count > 0) {
+                    line_count = count;
+                }
+            }
+        }
+
+        double measured_w = (double)suggested.width;
+        double measured_h = (double)suggested.height;
+        if (measured_h <= 0.0) {
+            measured_h = (double)line_count * font_size * line_height;
+        }
+
+        out->width = measured_w;
+        out->height = measured_h;
+        out->baseline = ascent;
+        out->line_count = (uint32_t)line_count;
+
+        if (frame != NULL) {
+            CFRelease(frame);
+        }
+        if (path != NULL) {
+            CFRelease(path);
+        }
+    }
+
+    if (framesetter != NULL) {
+        CFRelease(framesetter);
+    }
+    if (attr_str != NULL) {
+        CFRelease(attr_str);
+    }
+    if (attrs != NULL) {
+        CFRelease(attrs);
+    }
+    if (para_style != NULL) {
+        CFRelease(para_style);
+    }
+    CFRelease(text_str);
+    if (font != NULL) {
+        CFRelease(font);
+    }
+}
+
+int vitro_measure_text_batch(
+    const vitro_text_query_t *queries,
+    size_t count,
+    vitro_text_result_t *out_results
+) {
+    if (count == 0) {
+        return 0;
+    }
+    if (queries == NULL || out_results == NULL) {
+        return -1;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        vitro_measure_single(&queries[i], &out_results[i]);
+    }
+
+    return 0;
+}

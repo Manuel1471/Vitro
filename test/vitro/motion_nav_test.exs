@@ -1,0 +1,186 @@
+defmodule Vitro.MotionNavTest do
+  use ExUnit.Case, async: true
+
+  alias Vitro.Animation
+  alias Vitro.Animation.Spring
+  alias Vitro.Animation.Tween
+  alias Vitro.Desktop
+  alias Vitro.Desktop.Clipboard
+  alias Vitro.Driver.Memory
+  alias Vitro.Node
+  alias Vitro.Reconciler
+  alias Vitro.Router
+  alias Vitro.VirtualList
+
+  describe "Vitro.VirtualList" do
+    test "computes visible_range in O(1) and renders only visible items for 100,000 items" do
+      empty_range = VirtualList.visible_range(0, 40.0, 0.0, 400.0)
+      assert empty_range.visible_count == 0
+      assert empty_range.total_height == 0.0
+
+      range = VirtualList.visible_range(100_000, 40.0, 20_000.0, 400.0, overscan: 3)
+      assert range.total_height == 4_000_000.0
+      # At scroll_y=20_000, first visible item is 500; with overscan 3 -> 497..513 (<= 20 items)
+      assert range.start_index == 497
+      assert range.end_index <= 515
+      assert range.visible_count <= 20
+      assert_in_delta range.offset_y, 497 * 40.0, 1.0e-4
+
+      source = {100_000, fn idx -> "Item ##{idx}" end}
+
+      sv =
+        VirtualList.render(
+          source,
+          [item_height: 40.0, scroll_y: 20_000.0, viewport_height: 400.0, overscan: 2],
+          fn item, idx -> Node.text(item, key: idx, height: 40.0) end
+        )
+
+      assert sv.type == :scroll_view
+      assert sv.visual.content_height == 4_000_000.0
+
+      {rstate, _ops, _dirty, _} = Reconciler.reconcile(Reconciler.new(), Node.window([], [sv]))
+      # Only ~15-20 nodes total, NOT 100,000!
+      assert map_size(rstate.nodes) < 30
+
+      # List input also works
+      sv_list =
+        VirtualList.render(
+          ["a", "b", "c"],
+          [item_height: 30.0, scroll_y: 0.0, viewport_height: 300.0],
+          fn item, idx -> Node.text(item, key: idx) end
+        )
+
+      assert sv_list.type == :scroll_view
+    end
+  end
+
+  describe "Vitro.Animation" do
+    test "evaluates easing curves, lerps numbers and RGBA colors, steps Tweens and settles Springs" do
+      for curve <- [
+            :linear,
+            :ease_in,
+            :ease_out,
+            :ease_in_out,
+            :ease_in_cubic,
+            :ease_out_cubic,
+            {:cubic_bezier, 0.25, 0.1, 0.25, 1.0}
+          ] do
+        assert_in_delta Animation.ease(curve, -0.5), 0.0, 1.0e-6
+        assert_in_delta Animation.ease(curve, 0.0), 0.0, 1.0e-6
+        assert_in_delta Animation.ease(curve, 1.0), 1.0, 1.0e-6
+        assert_in_delta Animation.ease(curve, 1.5), 1.0, 1.0e-6
+        mid = Animation.ease(curve, 0.5)
+        assert mid >= 0.0 and mid <= 1.0
+      end
+
+      assert_in_delta Animation.lerp(10.0, 20.0, 0.25), 12.5, 1.0e-6
+
+      assert {:rgba, 100, 150, 200, 255} =
+               Animation.lerp({:rgba, 0, 100, 200, 255}, {:rgba, 200, 200, 200, 255}, 0.5)
+
+      tw = Animation.tween(0.0, 100.0, 200.0, :linear)
+      assert %Tween{} = tw
+      refute Tween.done?(tw)
+      assert_in_delta Tween.value(tw), 0.0, 1.0e-6
+
+      tw_half = Tween.step(tw, 100.0)
+      refute Tween.done?(tw_half)
+      assert_in_delta Tween.value(tw_half), 50.0, 1.0e-6
+
+      tw_done = Tween.step(tw_half, 150.0)
+      assert Tween.done?(tw_done)
+      assert_in_delta Tween.value(tw_done), 100.0, 1.0e-6
+
+      spring = Animation.spring(0.0, target: 100.0, stiffness: 200.0, damping: 24.0)
+      assert %Spring{} = spring
+      refute Spring.settled?(spring)
+
+      settled =
+        Enum.reduce(1..300, spring, fn _, acc ->
+          Spring.step(acc, 16.0)
+        end)
+
+      assert Spring.settled?(settled)
+      assert_in_delta settled.position, 100.0, 0.1
+    end
+  end
+
+  describe "Vitro.Router" do
+    test "manages navigation stack with root guard" do
+      r0 = Router.new(:home, %{tab: :all})
+      assert Router.current(r0) == %{path: :home, params: %{tab: :all}}
+      assert Router.depth(r0) == 1
+      refute Router.can_pop?(r0)
+      assert Router.pop(r0) == r0
+
+      r1 = Router.push(r0, :detail, %{id: 42})
+      assert Router.depth(r1) == 2
+      assert Router.can_pop?(r1)
+      assert Router.current(r1) == %{path: :detail, params: %{id: 42}}
+
+      r2 = Router.replace(r1, :edit, %{id: 42})
+      assert Router.depth(r2) == 2
+      assert Router.current(r2) == %{path: :edit, params: %{id: 42}}
+
+      r3 = Router.pop(r2)
+      assert r3 == r0
+    end
+  end
+
+  describe "Vitro.Desktop" do
+    test "matches shortcuts, builds menus/dialogs, and exercises Clipboard.Memory" do
+      mods = Desktop.modifiers([:ctrl, :shift])
+      bindings = [Desktop.shortcut({?S, mods}, :save_as)]
+      assert {:ok, :save_as} = Desktop.match_shortcut(bindings, ?S, mods)
+      assert :error = Desktop.match_shortcut(bindings, ?S, 0)
+
+      bar =
+        Desktop.menu_bar([
+          Desktop.menu("File", [
+            Desktop.menu_item("Save", action: :save, shortcut: "Cmd+S"),
+            Desktop.separator(),
+            Desktop.menu_item("Quit", action: :quit)
+          ])
+        ])
+
+      assert is_map(bar) or is_list(bar)
+
+      assert is_map(Desktop.open_file_dialog(title: "Open"))
+      assert is_map(Desktop.save_file_dialog(title: "Save"))
+      assert is_map(Desktop.alert("Warning", message: "Unsaved changes"))
+
+      {:ok, cb} = start_supervised(Clipboard.Memory)
+      assert :ok = Clipboard.Memory.write(cb, "hello clipboard")
+      assert {:ok, "hello clipboard"} = Clipboard.Memory.read(cb)
+    end
+  end
+
+  describe "showcase examples smoke verification" do
+    test "examples/notes_app.exs and examples/beam_monitor_app.exs compile and run in Runtime + Memory" do
+      Code.require_file("../../examples/notes_app.exs", __DIR__)
+      Code.require_file("../../examples/beam_monitor_app.exs", __DIR__)
+
+      {:ok, notes_driver} = start_supervised(Memory, id: :notes_driver)
+
+      {:ok, notes_rt} =
+        start_supervised({Vitro.Runtime, app: NotesApp, driver: notes_driver}, id: :notes_rt)
+
+      assert Vitro.Runtime.render_count(notes_rt) >= 1
+      assert Memory.node_count(notes_driver) > 10
+      assert length(Vitro.Runtime.app_state(notes_rt).notes) == 1000
+
+      {:ok, mon_driver} = start_supervised(Memory, id: :mon_driver)
+
+      {:ok, mon_rt} =
+        start_supervised(
+          {Vitro.Runtime,
+           app: BeamMonitorApp, app_opts: [auto_refresh: false], driver: mon_driver},
+          id: :mon_rt
+        )
+
+      assert Vitro.Runtime.render_count(mon_rt) >= 1
+      assert Memory.node_count(mon_driver) > 5
+      assert Vitro.Runtime.app_state(mon_rt).active_tab == :overview
+    end
+  end
+end

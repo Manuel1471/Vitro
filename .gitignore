@@ -30,3 +30,14 @@ erl_crash.dump
 
 # Language Server temporary files.
 .elixir_ls/
+
+# Compiled native artifacts (built via `make -C c_src` / `mix vitro.compile_native`).
+/priv/
+/c_src/ios/build/
+/c_src/android/build/
+*.dSYM/
+*.o
+*.so
+*.dll
+*.a
+

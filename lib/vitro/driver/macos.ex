@@ -1,0 +1,268 @@
+defmodule Vitro.Driver.MacOS do
+  @moduledoc """
+  Native macOS AppKit / CoreText driver implementing `Vitro.Driver`.
+
+  Communicates with the out-of-process `priv/vitro_macos_host` executable over an
+  Erlang `Port` framed with 4-byte Big-Endian packet lengths (`{:packet, 4}`),
+  and evaluates text layout queries in-process via `Vitro.TextMetrics.Cache`
+  and `Vitro.Driver.MacOS.NIF` (CoreText).
+
+  Set `launch_host: false` in `start_link/1` for headless testing of NIF text
+  measurement and subscriber management without opening a native GUI window.
+  """
+
+  use GenServer
+
+  require Logger
+
+  @behaviour Vitro.Driver
+
+  alias Vitro.Driver.MacOS.NIF
+  alias Vitro.Protocol.Event
+  alias Vitro.TextMetrics.Cache
+
+  @type state :: %__MODULE__{
+          port: port() | nil,
+          host_path: String.t(),
+          launch_host: boolean(),
+          text_cache: GenServer.server() | nil,
+          subscribers: %{optional(pid()) => reference()}
+        }
+
+  defstruct port: nil,
+            host_path: nil,
+            launch_host: true,
+            text_cache: nil,
+            subscribers: %{}
+
+  ## Client API
+
+  @doc """
+  Starts a `Vitro.Driver.MacOS` GenServer.
+
+  ## Options
+
+    * `:name` - Optional GenServer registration name.
+    * `:host_path` - Path to `vitro_macos_host` executable
+      (defaults to `priv/vitro_macos_host`).
+    * `:text_cache` - Optional `Vitro.TextMetrics.Cache` server.
+    * `:launch_host` - Whether to spawn `vitro_macos_host` on startup
+      (defaults to `true`).
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) when is_list(opts) do
+    {gen_opts, init_opts} =
+      case Keyword.pop(opts, :name) do
+        {nil, rest} -> {[], rest}
+        {name, rest} -> {[name: name], rest}
+      end
+
+    GenServer.start_link(__MODULE__, init_opts, gen_opts)
+  end
+
+  @impl Vitro.Driver
+  @spec apply_batch(GenServer.server(), iodata()) :: :ok | {:error, term()}
+  def apply_batch(driver, batch_iodata) do
+    with {:ok, binary} <- to_binary(batch_iodata) do
+      GenServer.call(driver, {:apply_batch, binary})
+    end
+  end
+
+  @impl Vitro.Driver
+  @spec measure_text(GenServer.server(), [Vitro.TextMetrics.Query.t()]) ::
+          {:ok, [Vitro.TextMetrics.Result.t()]} | {:error, term()}
+  def measure_text(driver, queries) when is_list(queries) do
+    GenServer.call(driver, {:measure_text, queries})
+  end
+
+  @impl Vitro.Driver
+  @spec subscribe(GenServer.server(), pid()) :: :ok
+  def subscribe(driver, pid) when is_pid(pid) do
+    GenServer.call(driver, {:subscribe, pid})
+  end
+
+  @doc """
+  Unsubscribes `pid` from receiving `{:vitro_event, event}` messages.
+  """
+  @spec unsubscribe(GenServer.server(), pid()) :: :ok
+  def unsubscribe(driver, pid) when is_pid(pid) do
+    GenServer.call(driver, {:unsubscribe, pid})
+  end
+
+  @doc """
+  Returns the default path to the `vitro_macos_host` native executable.
+  """
+  @spec default_host_path() :: String.t()
+  def default_host_path do
+    priv_candidate =
+      case :code.priv_dir(:vitro) do
+        {:error, :bad_name} -> Path.expand("../../../../priv", __DIR__)
+        dir -> List.to_string(dir)
+      end
+
+    primary = Path.join(priv_candidate, "vitro_macos_host")
+
+    if File.exists?(primary) do
+      primary
+    else
+      fallback = Path.expand("../../../../priv/vitro_macos_host", __DIR__)
+      if File.exists?(fallback), do: fallback, else: primary
+    end
+  end
+
+  ## Server Callbacks
+
+  @impl GenServer
+  def init(opts) do
+    host_path = Keyword.get_lazy(opts, :host_path, &default_host_path/0)
+    launch_host = Keyword.get(opts, :launch_host, true)
+    text_cache = Keyword.get(opts, :text_cache, nil)
+
+    case maybe_open_host(launch_host, host_path) do
+      {:ok, port} ->
+        {:ok,
+         %__MODULE__{
+           port: port,
+           host_path: host_path,
+           launch_host: launch_host,
+           text_cache: text_cache
+         }}
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  @impl GenServer
+  def handle_call({:apply_batch, _binary}, _from, %{port: nil} = state) do
+    {:reply, {:error, :host_not_running}, state}
+  end
+
+  def handle_call({:apply_batch, binary}, _from, %{port: port} = state) do
+    try do
+      true = Port.command(port, binary)
+      {:reply, :ok, state}
+    rescue
+      ArgumentError ->
+        {:reply, {:error, :host_not_running}, %{state | port: nil}}
+    end
+  end
+
+  def handle_call({:measure_text, queries}, _from, state) do
+    reply =
+      case state.text_cache do
+        nil ->
+          if NIF.loaded?() do
+            {:ok, NIF.measure_batch(queries)}
+          else
+            {:error, :nif_not_loaded}
+          end
+
+        cache ->
+          {:ok, Cache.measure_batch(cache, queries)}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:subscribe, pid}, _from, state) do
+    if Map.has_key?(state.subscribers, pid) do
+      {:reply, :ok, state}
+    else
+      ref = Process.monitor(pid)
+      {:reply, :ok, %{state | subscribers: Map.put(state.subscribers, pid, ref)}}
+    end
+  end
+
+  def handle_call({:unsubscribe, pid}, _from, state) do
+    case Map.pop(state.subscribers, pid) do
+      {nil, _subscribers} ->
+        {:reply, :ok, state}
+
+      {ref, subscribers} ->
+        Process.demonitor(ref, [:flush])
+        {:reply, :ok, %{state | subscribers: subscribers}}
+    end
+  end
+
+  @impl GenServer
+  def handle_info({port, {:data, bin}}, %{port: port} = state) do
+    case Event.decode(bin) do
+      {:ok, event} ->
+        msg = {:vitro_event, event}
+
+        Enum.each(state.subscribers, fn {pid, _ref} ->
+          send(pid, msg)
+        end)
+
+      {:error, reason} ->
+        Logger.warning("Vitro.Driver.MacOS failed to decode event: #{inspect(reason)}")
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
+    if status != 0 do
+      Logger.warning("Vitro macOS host exited with status #{status}")
+    end
+
+    {:noreply, %{state | port: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    case Map.get(state.subscribers, pid) do
+      ^ref ->
+        {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)}}
+
+      _other ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_msg, state) do
+    {:noreply, state}
+  end
+
+  @impl GenServer
+  def terminate(_reason, %{port: port}) when is_port(port) do
+    if Port.info(port) != nil do
+      Port.close(port)
+    end
+
+    :ok
+  catch
+    :error, _ -> :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
+
+  ## Private Helpers
+
+  defp maybe_open_host(false, _host_path), do: {:ok, nil}
+
+  defp maybe_open_host(true, host_path) do
+    if File.regular?(host_path) do
+      port =
+        Port.open({:spawn_executable, host_path}, [
+          :binary,
+          {:packet, 4},
+          :exit_status
+        ])
+
+      {:ok, port}
+    else
+      {:error, {:host_not_found, host_path}}
+    end
+  end
+
+  defp to_binary(binary) when is_binary(binary), do: {:ok, binary}
+
+  defp to_binary(iodata) when is_list(iodata) do
+    {:ok, IO.iodata_to_binary(iodata)}
+  rescue
+    ArgumentError -> {:error, :invalid_iodata}
+  end
+
+  defp to_binary(_other), do: {:error, :invalid_iodata}
+end

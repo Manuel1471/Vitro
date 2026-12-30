@@ -1,0 +1,241 @@
+#include <erl_nif.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "vitro_driver.h"
+#include "vitro_protocol.h"
+
+#define VITRO_NIF_STACK_QUERIES 16U
+
+static int nif_load(ErlNifEnv *env, void **priv_data, ERL_NIF_TERM load_info) {
+    (void)env;
+    (void)priv_data;
+    (void)load_info;
+    return 0;
+}
+
+static int nif_upgrade(
+    ErlNifEnv *env,
+    void **priv_data,
+    void **old_priv_data,
+    ERL_NIF_TERM load_info
+) {
+    (void)env;
+    (void)priv_data;
+    (void)old_priv_data;
+    (void)load_info;
+    return 0;
+}
+
+static int noop_op_cb(const vitro_op_t *op, void *userdata) {
+    (void)op;
+    (void)userdata;
+    return 0;
+}
+
+static int get_number_as_double(ErlNifEnv *env, ERL_NIF_TERM term, double *out) {
+    if (enif_get_double(env, term, out)) {
+        return isfinite(*out);
+    }
+    ErlNifSInt64 i64 = 0;
+    if (enif_get_int64(env, term, &i64)) {
+        *out = (double)i64;
+        return isfinite(*out);
+    }
+    return 0;
+}
+
+static ERL_NIF_TERM nif_abi_version(
+    ErlNifEnv *env,
+    int argc,
+    const ERL_NIF_TERM argv[]
+) {
+    (void)argv;
+    if (argc != 0) {
+        return enif_make_badarg(env);
+    }
+    return enif_make_int(env, VITRO_ABI_VERSION);
+}
+
+static ERL_NIF_TERM nif_validate_batch(
+    ErlNifEnv *env,
+    int argc,
+    const ERL_NIF_TERM argv[]
+) {
+    if (argc != 1) {
+        return enif_make_badarg(env);
+    }
+
+    ErlNifBinary bin;
+    if (!enif_inspect_binary(env, argv[0], &bin)) {
+        return enif_make_badarg(env);
+    }
+
+    const uint8_t empty = 0;
+    const uint8_t *data = (bin.data != NULL) ? bin.data : &empty;
+
+    int rc = vitro_protocol_decode_batch(data, bin.size, noop_op_cb, NULL);
+    if (rc == VITRO_OK) {
+        return enif_make_atom(env, "ok");
+    }
+
+    return enif_make_tuple2(
+        env,
+        enif_make_atom(env, "error"),
+        enif_make_int(env, rc)
+    );
+}
+
+static ERL_NIF_TERM nif_measure_text_batch(
+    ErlNifEnv *env,
+    int argc,
+    const ERL_NIF_TERM argv[]
+) {
+    if (argc != 1) {
+        return enif_make_badarg(env);
+    }
+
+    unsigned int list_len = 0;
+    if (!enif_get_list_length(env, argv[0], &list_len)) {
+        return enif_make_badarg(env);
+    }
+
+    if (list_len == 0U) {
+        return enif_make_tuple2(
+            env,
+            enif_make_atom(env, "ok"),
+            enif_make_list(env, 0)
+        );
+    }
+
+    vitro_text_query_t stack_queries[VITRO_NIF_STACK_QUERIES];
+    vitro_text_result_t stack_results[VITRO_NIF_STACK_QUERIES];
+    ERL_NIF_TERM stack_terms[VITRO_NIF_STACK_QUERIES];
+
+    vitro_text_query_t *queries = stack_queries;
+    vitro_text_result_t *results = stack_results;
+    ERL_NIF_TERM *out_terms = stack_terms;
+    bool using_heap = false;
+
+    if (list_len > VITRO_NIF_STACK_QUERIES) {
+        using_heap = true;
+        queries = (vitro_text_query_t *)enif_alloc((size_t)list_len * sizeof(vitro_text_query_t));
+        results = (vitro_text_result_t *)enif_alloc((size_t)list_len * sizeof(vitro_text_result_t));
+        out_terms = (ERL_NIF_TERM *)enif_alloc((size_t)list_len * sizeof(ERL_NIF_TERM));
+
+        if (queries == NULL || results == NULL || out_terms == NULL) {
+            if (queries != NULL) enif_free(queries);
+            if (results != NULL) enif_free(results);
+            if (out_terms != NULL) enif_free(out_terms);
+            return enif_make_tuple2(
+                env,
+                enif_make_atom(env, "error"),
+                enif_make_int(env, VITRO_ERR_ALLOC)
+            );
+        }
+    }
+
+    ERL_NIF_TERM cur = argv[0];
+    ERL_NIF_TERM head;
+    ERL_NIF_TERM tail;
+
+    for (unsigned int i = 0; i < list_len; i++) {
+        if (!enif_get_list_cell(env, cur, &head, &tail)) {
+            goto badarg;
+        }
+        cur = tail;
+
+        int arity = 0;
+        const ERL_NIF_TERM *tuple = NULL;
+        if (!enif_get_tuple(env, head, &arity, &tuple) || arity != 6) {
+            goto badarg;
+        }
+
+        ErlNifBinary text_bin;
+        ErlNifBinary family_bin;
+        double font_size = 0.0;
+        int font_weight = 0;
+        double max_width = 0.0;
+        double line_height = 0.0;
+
+        if (!enif_inspect_binary(env, tuple[0], &text_bin) ||
+            !enif_inspect_binary(env, tuple[1], &family_bin) ||
+            !get_number_as_double(env, tuple[2], &font_size) ||
+            !enif_get_int(env, tuple[3], &font_weight) ||
+            !get_number_as_double(env, tuple[4], &max_width) ||
+            !get_number_as_double(env, tuple[5], &line_height)) {
+            goto badarg;
+        }
+
+        if (font_weight < 0 || font_weight > 255 || font_size <= 0.0 || line_height <= 0.0) {
+            goto badarg;
+        }
+
+        queries[i].text = (text_bin.data != NULL) ? (const char *)text_bin.data : "";
+        queries[i].text_len = text_bin.size;
+        queries[i].font_family = (family_bin.data != NULL) ? (const char *)family_bin.data : "";
+        queries[i].font_family_len = family_bin.size;
+        queries[i].font_size = font_size;
+        queries[i].font_weight = (uint8_t)font_weight;
+        queries[i].max_width = max_width;
+        queries[i].line_height = line_height;
+    }
+
+    int rc = vitro_measure_text_batch(queries, (size_t)list_len, results);
+    if (rc != 0) {
+        if (using_heap) {
+            enif_free(queries);
+            enif_free(results);
+            enif_free(out_terms);
+        }
+        return enif_make_tuple2(
+            env,
+            enif_make_atom(env, "error"),
+            enif_make_int(env, rc)
+        );
+    }
+
+    for (unsigned int i = 0; i < list_len; i++) {
+        out_terms[i] = enif_make_tuple4(
+            env,
+            enif_make_double(env, results[i].width),
+            enif_make_double(env, results[i].height),
+            enif_make_double(env, results[i].baseline),
+            enif_make_uint(env, results[i].line_count)
+        );
+    }
+
+    ERL_NIF_TERM result_list = enif_make_list_from_array(env, out_terms, list_len);
+
+    if (using_heap) {
+        enif_free(queries);
+        enif_free(results);
+        enif_free(out_terms);
+    }
+
+    return enif_make_tuple2(env, enif_make_atom(env, "ok"), result_list);
+
+badarg:
+    if (using_heap) {
+        enif_free(queries);
+        enif_free(results);
+        enif_free(out_terms);
+    }
+    return enif_make_badarg(env);
+}
+
+static ErlNifFunc nif_funcs[] = {
+    {"abi_version", 0, nif_abi_version, 0},
+    {"validate_batch", 1, nif_validate_batch, 0},
+    {"measure_text_batch", 1, nif_measure_text_batch, 0}
+};
+
+ERL_NIF_INIT(
+    Elixir.Vitro.Driver.MacOS.NIF,
+    nif_funcs,
+    nif_load,
+    NULL,
+    nif_upgrade,
+    NULL
+)
