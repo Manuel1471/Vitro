@@ -17,7 +17,8 @@ defmodule Vitro.Runtime.ComponentServer do
           id: term(),
           props: map(),
           state: term(),
-          runtime: pid()
+          runtime: pid(),
+          cached_render: {map(), term(), Vitro.Node.t()} | nil
         }
 
   ## Client API
@@ -87,20 +88,30 @@ defmodule Vitro.Runtime.ComponentServer do
        id: comp_id,
        props: props,
        state: comp_state,
-       runtime: runtime
+       runtime: runtime,
+       cached_render: nil
      }}
   end
 
   @impl GenServer
   def handle_call({:render, props}, _from, srv_state) do
-    node = srv_state.module.render(srv_state.state, props)
-    {:reply, node, %{srv_state | props: props}}
+    comp_state = srv_state.state
+
+    case srv_state.cached_render do
+      {^props, ^comp_state, cached_tree} ->
+        {:reply, cached_tree, %{srv_state | props: props}}
+
+      _ ->
+        node = srv_state.module.render(comp_state, props)
+        {:reply, node, %{srv_state | props: props, cached_render: {props, comp_state, node}}}
+    end
   end
 
   def handle_call({:dispatch_event, event_tag, event}, _from, srv_state) do
     new_comp_state = srv_state.module.handle_event(event_tag, event, srv_state.state)
     send(srv_state.runtime, {:vitro_component_dirty, srv_state.id})
-    {:reply, :ok, %{srv_state | state: new_comp_state}}
+    cached_render = if new_comp_state == srv_state.state, do: srv_state.cached_render, else: nil
+    {:reply, :ok, %{srv_state | state: new_comp_state, cached_render: cached_render}}
   end
 
   def handle_call(:get_state, _from, srv_state) do
@@ -111,7 +122,8 @@ defmodule Vitro.Runtime.ComponentServer do
   def handle_info(msg, srv_state) do
     new_comp_state = srv_state.module.handle_info(msg, srv_state.state)
     send(srv_state.runtime, {:vitro_component_dirty, srv_state.id})
-    {:noreply, %{srv_state | state: new_comp_state}}
+    cached_render = if new_comp_state == srv_state.state, do: srv_state.cached_render, else: nil
+    {:noreply, %{srv_state | state: new_comp_state, cached_render: cached_render}}
   end
 
   ## Private Helpers

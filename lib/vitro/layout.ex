@@ -97,8 +97,12 @@ defmodule Vitro.Layout do
           prev_frames: state.frames,
           prev_constraints: state.constraints,
           text_cache: text_cache,
-          measurer: measurer
+          measurer: measurer,
+          premeasured: %{}
         }
+
+        premeasured = prewarm_text_metrics(root_id, vw, vh, ctx, state)
+        ctx = %{ctx | premeasured: premeasured}
 
         acc = %{
           frames: state.frames,
@@ -137,6 +141,284 @@ defmodule Vitro.Layout do
   end
 
   ## Style Cache & Dirty Ancestor Tracking
+
+  defp get_cached_style(id, node, styles) do
+    raw = Map.get(node, :layout)
+
+    case Map.get(styles, id) do
+      {cached_raw, style} when raw == cached_raw -> style
+      _ -> Style.from_map(raw)
+    end
+  end
+
+  ## Single-Batch TextMetrics Pre-warming
+
+  defp prewarm_text_metrics(_root_id, _vw, _vh, %{text_cache: nil, measurer: nil}, _state),
+    do: %{}
+
+  defp prewarm_text_metrics(root_id, vw, vh, ctx, state) do
+    {queries_rev, _seen} =
+      collect_dirty_text_queries(root_id, vw, vh, vw, vh, true, ctx, state, [], MapSet.new())
+
+    case :lists.reverse(queries_rev) do
+      [] ->
+        %{}
+
+      queries ->
+        results =
+          if ctx.text_cache do
+            Cache.measure_batch(ctx.text_cache, queries)
+          else
+            ctx.measurer.measure_batch(queries)
+          end
+
+        build_premeasured_map(queries, results, %{})
+    end
+  end
+
+  defp build_premeasured_map([], [], acc), do: acc
+
+  defp build_premeasured_map([query | rest_q], [result | rest_r], acc) do
+    build_premeasured_map(rest_q, rest_r, Map.put(acc, query, result))
+  end
+
+  defp collect_dirty_text_queries(
+         id,
+         ref_w,
+         ref_h,
+         avail_w,
+         avail_h,
+         is_root,
+         ctx,
+         state,
+         queries_rev,
+         seen
+       ) do
+    is_dirty = ctx.dirty == :all or MapSet.member?(ctx.dirty, id)
+
+    if not is_dirty and Map.get(ctx.prev_constraints, id) == {avail_w, avail_h} and
+         Map.has_key?(ctx.prev_frames, id) do
+      {queries_rev, seen}
+    else
+      case Map.get(ctx.nodes, id) do
+        nil ->
+          {queries_rev, seen}
+
+        node ->
+          style = get_cached_style(id, node, state.styles)
+          node_type = Map.get(node, :type)
+
+          cond do
+            node_type == :text ->
+              w_spec = resolve_explicit_dim(style.width, ref_w)
+              h_spec = resolve_explicit_dim(style.height, ref_h)
+              cache_key = {ref_w, ref_h, avail_w, avail_h}
+
+              cond do
+                is_number(w_spec) and is_number(h_spec) ->
+                  {queries_rev, seen}
+
+                not is_dirty and match?({^cache_key, _, _}, Map.get(state.intrinsic, id)) ->
+                  {queries_rev, seen}
+
+                true ->
+                  text_max_w =
+                    if is_number(w_spec) do
+                      clamp_dim(w_spec, style.min_width, style.max_width)
+                    else
+                      min_max_dim(avail_w, style.max_width)
+                    end
+
+                  query = build_text_query(Map.get(node, :visual, %{}), text_max_w)
+
+                  if MapSet.member?(seen, query) do
+                    {queries_rev, seen}
+                  else
+                    {[query | queries_rev], MapSet.put(seen, query)}
+                  end
+              end
+
+            true ->
+              children_ids = Map.get(node, :children_ids, [])
+
+              if children_ids == [] do
+                {queries_rev, seen}
+              else
+                w_spec =
+                  if is_root and node_type == :window and style.width == :auto do
+                    ref_w
+                  else
+                    resolve_explicit_dim(style.width, ref_w)
+                  end
+
+                h_spec =
+                  if is_root and node_type == :window and style.height == :auto do
+                    ref_h
+                  else
+                    resolve_explicit_dim(style.height, ref_h)
+                  end
+
+                box_w =
+                  if is_number(w_spec) do
+                    clamp_dim(w_spec, style.min_width, style.max_width)
+                  else
+                    avail_w
+                  end
+
+                box_h =
+                  if is_number(h_spec) do
+                    clamp_dim(h_spec, style.min_height, style.max_height)
+                  else
+                    avail_h
+                  end
+
+                {pt, pr, pb, pl} = style.padding
+
+                content_w =
+                  if is_number(w_spec) do
+                    max(0.0, box_w - pl - pr)
+                  else
+                    subtract_padding(avail_w, pl + pr, style.max_width)
+                  end
+
+                content_h =
+                  if is_number(h_spec) do
+                    max(0.0, box_h - pt - pb)
+                  else
+                    subtract_padding(avail_h, pt + pb, style.max_height)
+                  end
+
+                collect_children_queries(
+                  children_ids,
+                  box_w,
+                  box_h,
+                  content_w,
+                  content_h,
+                  ctx,
+                  state,
+                  queries_rev,
+                  seen
+                )
+              end
+          end
+      end
+    end
+  end
+
+  defp collect_children_queries(
+         [],
+         _box_w,
+         _box_h,
+         _content_w,
+         _content_h,
+         _ctx,
+         _state,
+         queries_rev,
+         seen
+       ) do
+    {queries_rev, seen}
+  end
+
+  defp collect_children_queries(
+         [child_id | rest],
+         box_w,
+         box_h,
+         content_w,
+         content_h,
+         ctx,
+         state,
+         queries_rev,
+         seen
+       ) do
+    {queries_rev, seen} =
+      case Map.get(ctx.nodes, child_id) do
+        nil ->
+          {queries_rev, seen}
+
+        child_node ->
+          c_style = get_cached_style(child_id, child_node, state.styles)
+          {mt, mr, mb, ml} = c_style.margin
+
+          {c_ref_w, c_ref_h, c_avail_w, c_avail_h} =
+            if c_style.position == :absolute do
+              c_w_spec = resolve_explicit_dim(c_style.width, box_w)
+              c_h_spec = resolve_explicit_dim(c_style.height, box_h)
+
+              aw =
+                if c_w_spec == :auto and c_style.left != nil and c_style.right != nil do
+                  max(0.0, box_w - c_style.left - c_style.right - ml - mr)
+                else
+                  subtract_dim(box_w, ml + mr)
+                end
+
+              ah =
+                if c_h_spec == :auto and c_style.top != nil and c_style.bottom != nil do
+                  max(0.0, box_h - c_style.top - c_style.bottom - mt - mb)
+                else
+                  subtract_dim(box_h, mt + mb)
+                end
+
+              {box_w, box_h, aw, ah}
+            else
+              {content_w, content_h, subtract_dim(content_w, ml + mr),
+               subtract_dim(content_h, mt + mb)}
+            end
+
+          collect_dirty_text_queries(
+            child_id,
+            c_ref_w,
+            c_ref_h,
+            c_avail_w,
+            c_avail_h,
+            false,
+            ctx,
+            state,
+            queries_rev,
+            seen
+          )
+      end
+
+    collect_children_queries(
+      rest,
+      box_w,
+      box_h,
+      content_w,
+      content_h,
+      ctx,
+      state,
+      queries_rev,
+      seen
+    )
+  end
+
+  defp build_text_query(visual, max_width) do
+    text =
+      case Map.get(visual, :content) do
+        nil -> ""
+        s when is_binary(s) -> s
+        other -> to_string(other)
+      end
+
+    font_family = Map.get(visual, :font_family) || "system"
+    font_size = (Map.get(visual, :font_size) || 14.0) * 1.0
+    font_weight = Map.get(visual, :font_weight) || :regular
+    line_height = (Map.get(visual, :line_height) || 1.2) * 1.0
+
+    normalized_max_w =
+      case max_width do
+        :infinity -> :infinity
+        n when is_number(n) -> max(0.0, n * 1.0)
+      end
+
+    %Query{
+      text: text,
+      font_family: font_family,
+      font_size: font_size,
+      font_weight: font_weight,
+      max_width: normalized_max_w,
+      line_height: line_height
+    }
+  end
 
   defp get_style(id, node, acc) do
     raw = Map.get(node, :layout)
@@ -517,39 +799,20 @@ defmodule Vitro.Layout do
   end
 
   defp measure_text(visual, max_width, ctx) do
-    text =
-      case Map.get(visual, :content) do
-        nil -> ""
-        s when is_binary(s) -> s
-        other -> to_string(other)
-      end
-
-    font_family = Map.get(visual, :font_family) || "system"
-    font_size = (Map.get(visual, :font_size) || 14.0) * 1.0
-    font_weight = Map.get(visual, :font_weight) || :regular
-    line_height = (Map.get(visual, :line_height) || 1.2) * 1.0
-
-    normalized_max_w =
-      case max_width do
-        :infinity -> :infinity
-        n when is_number(n) -> max(0.0, n * 1.0)
-      end
-
-    query = %Query{
-      text: text,
-      font_family: font_family,
-      font_size: font_size,
-      font_weight: font_weight,
-      max_width: normalized_max_w,
-      line_height: line_height
-    }
+    query = build_text_query(visual, max_width)
 
     result =
-      if ctx.text_cache do
-        Cache.measure(ctx.text_cache, query)
-      else
-        [res] = ctx.measurer.measure_batch([query])
-        res
+      case Map.fetch(ctx.premeasured, query) do
+        {:ok, pre_res} ->
+          pre_res
+
+        :error ->
+          if ctx.text_cache do
+            Cache.measure(ctx.text_cache, query)
+          else
+            [res] = ctx.measurer.measure_batch([query])
+            res
+          end
       end
 
     height =

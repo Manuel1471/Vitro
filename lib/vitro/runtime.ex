@@ -118,6 +118,28 @@ defmodule Vitro.Runtime do
   end
 
   @doc """
+  Advances keyboard focus to the next focusable `:text_input` node in
+  pre-order tree traversal, wrapping around at the end.
+
+  Returns the newly focused node ID, or `nil` if no focusable node exists.
+  """
+  @spec focus_next(GenServer.server()) :: pos_integer() | nil
+  def focus_next(runtime) do
+    GenServer.call(runtime, :focus_next)
+  end
+
+  @doc """
+  Moves keyboard focus backward to the previous focusable `:text_input` node
+  in pre-order tree traversal, wrapping around at the start.
+
+  Returns the newly focused node ID, or `nil` if no focusable node exists.
+  """
+  @spec focus_prev(GenServer.server()) :: pos_integer() | nil
+  def focus_prev(runtime) do
+    GenServer.call(runtime, :focus_prev)
+  end
+
+  @doc """
   Returns `{:ok, pid}` for a mounted component `comp_id`, or `:error`.
   """
   @spec component_pid(GenServer.server(), term()) :: {:ok, pid()} | :error
@@ -204,6 +226,16 @@ defmodule Vitro.Runtime do
 
   def handle_call(:focused_node, _from, state) do
     {:reply, state.focused_node_id, state}
+  end
+
+  def handle_call(:focus_next, _from, state) do
+    next_state = cycle_focus(state, :next)
+    {:reply, next_state.focused_node_id, next_state}
+  end
+
+  def handle_call(:focus_prev, _from, state) do
+    next_state = cycle_focus(state, :prev)
+    {:reply, next_state.focused_node_id, next_state}
   end
 
   def handle_call({:component_pid, comp_id}, _from, state) do
@@ -356,7 +388,67 @@ defmodule Vitro.Runtime do
     %{state | focused_node_id: focused_id}
   end
 
+  defp apply_event_side_effects(state, %Event{type: :key_down, data: data}) do
+    case Map.get(data, :key_code) do
+      code when code in [48, 9] ->
+        modifiers = Map.get(data, :modifiers) || 0
+        direction = if Bitwise.band(modifiers, 1) != 0, do: :prev, else: :next
+        cycle_focus(state, direction)
+
+      _ ->
+        state
+    end
+  end
+
   defp apply_event_side_effects(state, _event), do: state
+
+  defp cycle_focus(state, direction) do
+    next_focused =
+      case focusable_node_ids(state.reconciler) do
+        [] ->
+          nil
+
+        ids ->
+          count = length(ids)
+
+          case Enum.find_index(ids, &(&1 == state.focused_node_id)) do
+            nil ->
+              if direction == :prev, do: List.last(ids), else: hd(ids)
+
+            idx ->
+              offset = if direction == :prev, do: -1, else: 1
+              Enum.at(ids, rem(idx + offset + count, count))
+          end
+      end
+
+    %{state | focused_node_id: next_focused}
+  end
+
+  defp focusable_node_ids(%Reconciler.State{root_id: nil}), do: []
+
+  defp focusable_node_ids(%Reconciler.State{nodes: nodes, root_id: root_id}) do
+    collect_focusable(root_id, nodes, []) |> Enum.reverse()
+  end
+
+  defp collect_focusable(node_id, nodes, acc) do
+    case Map.get(nodes, node_id) do
+      nil ->
+        acc
+
+      entry ->
+        acc = if focusable_entry?(entry), do: [node_id | acc], else: acc
+
+        Enum.reduce(entry.children_ids, acc, fn child_id, inner_acc ->
+          collect_focusable(child_id, nodes, inner_acc)
+        end)
+    end
+  end
+
+  defp focusable_entry?(%{type: :text_input, visual: visual}) do
+    Map.get(visual, :disabled) != true
+  end
+
+  defp focusable_entry?(_entry), do: false
 
   defp event_handler_key(%Event{type: :pointer_down}), do: :on_click
   defp event_handler_key(%Event{type: :text_changed}), do: :on_change

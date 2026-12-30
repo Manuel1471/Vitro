@@ -67,7 +67,7 @@ defmodule Vitro.Packager do
           dry_run: boolean()
         }
 
-  @desktop_vm_args "+S 2:2 +SDcpu 2:2 +SDio 2 +sbwt none +sbwtdcpu none +sbwtdio none +MBas aobf +MBlmbcs 512 +MEas aobf"
+  @desktop_vm_args "+S 2:2 +SDcpu 1:1 +SDio 1 +sbwt none +sbwtdcpu none +sbwtdio none +MMscs 16 +MHlmbcs 256 +MBlmbcs 256 +MBas aobf +MEas aobf"
 
   @doc """
   Returns the default list of optional OTP applications safe to exclude when
@@ -79,9 +79,9 @@ defmodule Vitro.Packager do
   @doc """
   Returns tuned ERTS VM flags for lightweight desktop applications.
 
-  Limits schedulers and dirty schedulers (`+S 2:2 +SDcpu 2:2 +SDio 2`), disables
+  Limits schedulers and dirty schedulers (`+S 2:2 +SDcpu 1:1 +SDio 1`), disables
   scheduler busy-waiting (`+sbwt none +sbwtdcpu none +sbwtdio none`), and uses
-  compact address-order best-fit allocator strategies (`+MBas aobf +MBlmbcs 512
+  ultra-compact allocator settings (`+MMscs 16 +MHlmbcs 256 +MBlmbcs 256 +MBas aobf
   +MEas aobf`) to substantially reduce idle CPU wakeups and OS RSS.
   """
   @spec desktop_vm_args() :: String.t()

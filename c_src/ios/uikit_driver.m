@@ -2,9 +2,19 @@
 
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+static Class _Nullable vitro_ios_qc_class(NSString *name) {
+    Class cls = NSClassFromString(name);
+    if (cls == Nil) {
+        dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY | RTLD_GLOBAL);
+        cls = NSClassFromString(name);
+    }
+    return cls;
+}
 
 @interface VitroUIKitDriver ()
 @property (nonatomic, strong, nullable) UIWindow *hostWindow;
@@ -124,8 +134,16 @@ static UIFontWeight vitro_uifont_weight(const vitro_val_t *val) {
     return UIFontWeightRegular;
 }
 
-static UIFont *vitro_make_uifont(NSString * _Nullable family, CGFloat size, UIFontWeight weight) {
+static UIFont *vitro_make_uifont(
+    NSString * _Nullable family,
+    CGFloat size,
+    UIFontWeight weight,
+    BOOL tabularNums
+) {
     CGFloat sz = (size > 0.0 && isfinite(size)) ? size : 14.0;
+    if (tabularNums) {
+        return [UIFont monospacedDigitSystemFontOfSize:sz weight:weight];
+    }
     if (family != nil && family.length > 0 && ![family isEqualToString:@"system"]) {
         UIFont *named = [UIFont fontWithName:family size:sz];
         if (named != nil) {
@@ -133,6 +151,212 @@ static UIFont *vitro_make_uifont(NSString * _Nullable family, CGFloat size, UIFo
         }
     }
     return [UIFont systemFontOfSize:sz weight:weight];
+}
+
+static BOOL vitro_ios_parse_hex_rgba(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
+    NSString *trimmed =
+        [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![trimmed hasPrefix:@"#"]) {
+        return NO;
+    }
+    NSString *digits = [trimmed substringFromIndex:1];
+    if (digits.length != 8 && digits.length != 6) {
+        return NO;
+    }
+    unsigned long long val = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:digits];
+    if (![scanner scanHexLongLong:&val] || !scanner.atEnd) {
+        return NO;
+    }
+    if (digits.length == 8) {
+        *r = (CGFloat)((val >> 24) & 0xFF) / 255.0;
+        *g = (CGFloat)((val >> 16) & 0xFF) / 255.0;
+        *b = (CGFloat)((val >> 8) & 0xFF) / 255.0;
+        *a = (CGFloat)(val & 0xFF) / 255.0;
+    } else {
+        *r = (CGFloat)((val >> 16) & 0xFF) / 255.0;
+        *g = (CGFloat)((val >> 8) & 0xFF) / 255.0;
+        *b = (CGFloat)(val & 0xFF) / 255.0;
+        *a = 1.0;
+    }
+    return YES;
+}
+
+static BOOL vitro_ios_parse_linear_gradient(
+    NSString * _Nullable spec,
+    CGPoint *outStart,
+    CGPoint *outEnd,
+    NSArray * __autoreleasing _Nullable * _Nonnull outCGColors
+) {
+    if (spec == nil || ![spec hasPrefix:@"linear:"]) {
+        return NO;
+    }
+    NSString *rest = [spec substringFromIndex:7];
+    NSRange colon = [rest rangeOfString:@":"];
+    if (colon.location == NSNotFound) {
+        return NO;
+    }
+    NSString *angleStr = [[rest substringToIndex:colon.location]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *stopsStr = [rest substringFromIndex:colon.location + 1];
+    if (angleStr.length == 0 || stopsStr.length == 0) {
+        return NO;
+    }
+    char *endPtr = NULL;
+    double angleDeg = strtod(angleStr.UTF8String, &endPtr);
+    if (endPtr == angleStr.UTF8String || *endPtr != '\0' || !isfinite(angleDeg)) {
+        return NO;
+    }
+
+    NSArray<NSString *> *parts = [stopsStr componentsSeparatedByString:@","];
+    NSMutableArray *colors = [NSMutableArray arrayWithCapacity:parts.count];
+    for (NSString *part in parts) {
+        CGFloat r = 0.0, g = 0.0, b = 0.0, a = 1.0;
+        if (!vitro_ios_parse_hex_rgba(part, &r, &g, &b, &a)) {
+            return NO;
+        }
+        UIColor *col = [UIColor colorWithRed:r green:g blue:b alpha:a];
+        [colors addObject:(__bridge id)col.CGColor];
+    }
+    if (colors.count < 2) {
+        return NO;
+    }
+
+    double rad = angleDeg * M_PI / 180.0;
+    double s = sin(rad);
+    double c = cos(rad);
+    double m = fmax(fabs(s), fabs(c));
+    if (m < 1e-6) {
+        m = 1.0;
+    }
+    CGFloat dx = (CGFloat)(0.5 * s / m);
+    CGFloat dy = (CGFloat)(-0.5 * c / m);
+    *outStart = CGPointMake(0.5 - dx, 0.5 - dy);
+    *outEnd = CGPointMake(0.5 + dx, 0.5 + dy);
+    *outCGColors = colors;
+    return YES;
+}
+
+static CAGradientLayer * _Nullable vitro_ios_find_gradient_layer(UIView *view) {
+    for (CALayer *sub in view.layer.sublayers) {
+        if ([sub.name isEqualToString:@"vitroGradient"]) {
+            return (CAGradientLayer *)sub;
+        }
+    }
+    return nil;
+}
+
+static UIVisualEffectView * _Nullable vitro_ios_find_vibrancy_view(UIView *view) {
+    for (UIView *sub in view.subviews) {
+        if (sub.tag == 998877 && [sub isKindOfClass:[UIVisualEffectView class]]) {
+            return (UIVisualEffectView *)sub;
+        }
+    }
+    return nil;
+}
+
+static void vitro_ios_sync_decorations(UIView *view) {
+    if (view == nil) {
+        return;
+    }
+    CAGradientLayer *grad = vitro_ios_find_gradient_layer(view);
+    if (grad != nil) {
+        Class txnCls = vitro_ios_qc_class(@"CATransaction");
+        [txnCls begin];
+        [txnCls setDisableActions:YES];
+        grad.frame = view.bounds;
+        grad.cornerRadius = view.layer.cornerRadius;
+        grad.masksToBounds = (view.layer.cornerRadius > 0.0 || view.clipsToBounds);
+        [txnCls commit];
+    }
+    UIVisualEffectView *vev = vitro_ios_find_vibrancy_view(view);
+    if (vev != nil) {
+        vev.frame = view.bounds;
+        vev.layer.cornerRadius = view.layer.cornerRadius;
+        vev.clipsToBounds = (view.layer.cornerRadius > 0.0 || view.clipsToBounds);
+    }
+}
+
+static void vitro_ios_apply_vibrancy(UIView *view, NSString * _Nullable style) {
+    if (view == nil) {
+        return;
+    }
+    UIVisualEffectView *existing = vitro_ios_find_vibrancy_view(view);
+    if (style == nil || style.length == 0 || [style isEqualToString:@"none"]) {
+        if (existing != nil) {
+            [existing removeFromSuperview];
+        }
+        return;
+    }
+
+    UIBlurEffectStyle blurStyle = UIBlurEffectStyleSystemChromeMaterial;
+    if ([style isEqualToString:@"sidebar"]) {
+        blurStyle = UIBlurEffectStyleSystemChromeMaterial;
+    } else if ([style isEqualToString:@"header"]) {
+        blurStyle = UIBlurEffectStyleSystemThinMaterial;
+    } else if ([style isEqualToString:@"hud"]) {
+        blurStyle = UIBlurEffectStyleSystemMaterialDark;
+    } else if ([style isEqualToString:@"popover"]) {
+        blurStyle = UIBlurEffectStyleSystemMaterial;
+    } else if ([style isEqualToString:@"under_window"]) {
+        blurStyle = UIBlurEffectStyleSystemUltraThinMaterial;
+    } else {
+        return;
+    }
+
+    UIBlurEffect *effect = [UIBlurEffect effectWithStyle:blurStyle];
+    if (existing == nil) {
+        UIVisualEffectView *vev = [[UIVisualEffectView alloc] initWithEffect:effect];
+        vev.tag = 998877;
+        vev.frame = view.bounds;
+        vev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        vev.userInteractionEnabled = NO;
+        vev.layer.cornerRadius = view.layer.cornerRadius;
+        vev.clipsToBounds = (view.layer.cornerRadius > 0.0 || view.clipsToBounds);
+        [view insertSubview:vev atIndex:0];
+    } else {
+        existing.effect = effect;
+        existing.frame = view.bounds;
+        existing.layer.cornerRadius = view.layer.cornerRadius;
+        existing.clipsToBounds = (view.layer.cornerRadius > 0.0 || view.clipsToBounds);
+    }
+}
+
+static void vitro_ios_apply_gradient(UIView *view, NSString * _Nullable spec) {
+    if (view == nil) {
+        return;
+    }
+    CAGradientLayer *existing = vitro_ios_find_gradient_layer(view);
+    CGPoint startPt = CGPointZero;
+    CGPoint endPt = CGPointZero;
+    NSArray *cgColors = nil;
+    if (!vitro_ios_parse_linear_gradient(spec, &startPt, &endPt, &cgColors)) {
+        if (existing != nil) {
+            [existing removeFromSuperlayer];
+        }
+        return;
+    }
+
+    if (existing == nil) {
+        Class gradCls = vitro_ios_qc_class(@"CAGradientLayer");
+        if (gradCls == Nil) {
+            return;
+        }
+        existing = [gradCls layer];
+        existing.name = @"vitroGradient";
+        [view.layer insertSublayer:existing atIndex:0];
+    }
+
+    Class txnCls = vitro_ios_qc_class(@"CATransaction");
+    [txnCls begin];
+    [txnCls setDisableActions:YES];
+    existing.colors = cgColors;
+    existing.startPoint = startPt;
+    existing.endPoint = endPt;
+    existing.frame = view.bounds;
+    existing.cornerRadius = view.layer.cornerRadius;
+    existing.masksToBounds = (view.layer.cornerRadius > 0.0 || view.clipsToBounds);
+    [txnCls commit];
 }
 
 static void vitro_ios_dispatch_touch(
@@ -210,9 +434,15 @@ static void vitro_ios_dispatch_touch(
 @interface VitroTouchView : UIView
 @property (nonatomic, assign) uint32_t nodeId;
 @property (nonatomic, weak, nullable) VitroUIKitDriver *driver;
+@property (nonatomic, assign) double animateMs;
 @end
 
 @implementation VitroTouchView
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    vitro_ios_sync_decorations(self);
+}
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
@@ -244,6 +474,11 @@ static void vitro_ios_dispatch_touch(
 @property (nonatomic, copy, nullable) NSString *fontFamily;
 @property (nonatomic, assign) CGFloat fontSize;
 @property (nonatomic, assign) UIFontWeight fontWeight;
+@property (nonatomic, assign) BOOL tabularNums;
+@property (nonatomic, assign) BOOL hasLetterSpacing;
+@property (nonatomic, assign) double letterSpacing;
+@property (nonatomic, copy) NSString *rawText;
+- (void)applyTextContentAndAttributes;
 @end
 
 @implementation VitroLabel
@@ -253,11 +488,30 @@ static void vitro_ios_dispatch_touch(
     if (self != nil) {
         self.userInteractionEnabled = YES;
         self.numberOfLines = 0;
+        _rawText = @"";
         _fontSize = 14.0;
         _fontWeight = UIFontWeightRegular;
         self.font = [UIFont systemFontOfSize:_fontSize weight:_fontWeight];
     }
     return self;
+}
+
+- (void)applyTextContentAndAttributes {
+    NSString *txt = self.rawText ?: @"";
+    if (self.hasLetterSpacing) {
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+        ps.alignment = self.textAlignment;
+        ps.lineBreakMode = self.lineBreakMode;
+        NSDictionary *attrs = @{
+            NSFontAttributeName: self.font ?: [UIFont systemFontOfSize:14.0],
+            NSForegroundColorAttributeName: self.textColor ?: UIColor.blackColor,
+            NSKernAttributeName: @(self.letterSpacing),
+            NSParagraphStyleAttributeName: ps
+        };
+        self.attributedText = [[NSAttributedString alloc] initWithString:txt attributes:attrs];
+    } else {
+        self.text = txt;
+    }
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -294,6 +548,12 @@ static void vitro_ios_dispatch_touch(
 @property (nonatomic, copy, nullable) NSString *fontFamily;
 @property (nonatomic, assign) CGFloat fontSize;
 @property (nonatomic, assign) UIFontWeight fontWeight;
+@property (nonatomic, assign) BOOL tabularNums;
+@property (nonatomic, strong, nullable) UIColor *focusRingColor;
+@property (nonatomic, strong, nullable) UIColor *baseBorderColor;
+@property (nonatomic, assign) CGFloat baseBorderWidth;
+@property (nonatomic, assign) BOOL isFocused;
+- (void)refreshBorderAppearance;
 @end
 
 @implementation VitroTextField
@@ -382,6 +642,8 @@ static void vitro_ios_dispatch_touch(
 
 - (void)textFieldDidBeginEditing:(UITextField *)textField {
     (void)textField;
+    self.isFocused = YES;
+    [self refreshBorderAppearance];
     if (self.driver == nil || self.nodeId == 0) {
         return;
     }
@@ -395,6 +657,8 @@ static void vitro_ios_dispatch_touch(
 
 - (void)textFieldDidEndEditing:(UITextField *)textField {
     (void)textField;
+    self.isFocused = NO;
+    [self refreshBorderAppearance];
     if (self.driver == nil || self.nodeId == 0) {
         return;
     }
@@ -404,6 +668,16 @@ static void vitro_ios_dispatch_touch(
     ev.node_id = self.nodeId;
     ev.as.focus_changed.focused = false;
     [self.driver emitEvent:&ev];
+}
+
+- (void)refreshBorderAppearance {
+    if (self.isFocused && self.focusRingColor != nil) {
+        self.layer.borderColor = self.focusRingColor.CGColor;
+        self.layer.borderWidth = MAX(self.baseBorderWidth, 2.0);
+    } else {
+        self.layer.borderColor = self.baseBorderColor ? self.baseBorderColor.CGColor : nil;
+        self.layer.borderWidth = self.baseBorderWidth;
+    }
 }
 
 @end
@@ -532,75 +806,121 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
         CGContextFillRect(ctx, self.bounds);
     }
 
-    if (self.commandsData != nil && self.commandsData.length >= 1) {
+    if (self.commandsData != nil && self.commandsData.length > 0) {
         const uint8_t *bytes = (const uint8_t *)self.commandsData.bytes;
         size_t len = self.commandsData.length;
         size_t pos = 0;
 
         while (pos < len) {
             uint8_t cmd = bytes[pos++];
-            if (cmd == 0x01 && pos + 20 <= len) {
+            if (cmd == 0x01 && len - pos >= 20) {
                 float x = vitro_ios_read_f32_be(bytes + pos);
                 float y = vitro_ios_read_f32_be(bytes + pos + 4);
                 float w = vitro_ios_read_f32_be(bytes + pos + 8);
                 float h = vitro_ios_read_f32_be(bytes + pos + 12);
-                CGContextSetRGBFillColor(
-                    ctx,
-                    bytes[pos + 16] / 255.0,
-                    bytes[pos + 17] / 255.0,
-                    bytes[pos + 18] / 255.0,
-                    bytes[pos + 19] / 255.0
-                );
-                CGContextFillRect(ctx, CGRectMake(x, y, w, h));
+                if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h)) {
+                    CGContextSetRGBFillColor(
+                        ctx,
+                        bytes[pos + 16] / 255.0,
+                        bytes[pos + 17] / 255.0,
+                        bytes[pos + 18] / 255.0,
+                        bytes[pos + 19] / 255.0
+                    );
+                    CGContextFillRect(ctx, CGRectMake(x, y, w, h));
+                }
                 pos += 20;
-            } else if (cmd == 0x02 && pos + 24 <= len) {
+            } else if (cmd == 0x02 && len - pos >= 24) {
+                float x = vitro_ios_read_f32_be(bytes + pos);
+                float y = vitro_ios_read_f32_be(bytes + pos + 4);
+                float w = vitro_ios_read_f32_be(bytes + pos + 8);
+                float h = vitro_ios_read_f32_be(bytes + pos + 12);
+                float radius = vitro_ios_read_f32_be(bytes + pos + 16);
+                if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && isfinite(radius)) {
+                    CGRect rct = CGRectStandardize(CGRectMake(x, y, w, h));
+                    CGFloat maxR = fmin(rct.size.width, rct.size.height) * 0.5;
+                    CGFloat rad = fmax(0.0, fmin((CGFloat)radius, maxR));
+                    CGContextSetRGBFillColor(
+                        ctx,
+                        bytes[pos + 20] / 255.0,
+                        bytes[pos + 21] / 255.0,
+                        bytes[pos + 22] / 255.0,
+                        bytes[pos + 23] / 255.0
+                    );
+                    CGPathRef path = CGPathCreateWithRoundedRect(rct, rad, rad, NULL);
+                    if (path != NULL) {
+                        CGContextAddPath(ctx, path);
+                        CGContextFillPath(ctx);
+                        CGPathRelease(path);
+                    }
+                }
+                pos += 24;
+            } else if (cmd == 0x03 && len - pos >= 24) {
                 float x = vitro_ios_read_f32_be(bytes + pos);
                 float y = vitro_ios_read_f32_be(bytes + pos + 4);
                 float w = vitro_ios_read_f32_be(bytes + pos + 8);
                 float h = vitro_ios_read_f32_be(bytes + pos + 12);
                 float lw = vitro_ios_read_f32_be(bytes + pos + 16);
-                CGContextSetRGBStrokeColor(
-                    ctx,
-                    bytes[pos + 20] / 255.0,
-                    bytes[pos + 21] / 255.0,
-                    bytes[pos + 22] / 255.0,
-                    bytes[pos + 23] / 255.0
-                );
-                CGContextSetLineWidth(ctx, lw);
-                CGContextStrokeRect(ctx, CGRectMake(x, y, w, h));
+                if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && isfinite(lw)) {
+                    CGContextSetRGBStrokeColor(
+                        ctx,
+                        bytes[pos + 20] / 255.0,
+                        bytes[pos + 21] / 255.0,
+                        bytes[pos + 22] / 255.0,
+                        bytes[pos + 23] / 255.0
+                    );
+                    CGContextSetLineWidth(ctx, fmax(0.0f, lw));
+                    CGContextStrokeRect(ctx, CGRectMake(x, y, w, h));
+                }
                 pos += 24;
-            } else if (cmd == 0x03 && pos + 24 <= len) {
+            } else if (cmd == 0x04 && len - pos >= 16) {
+                float cx = vitro_ios_read_f32_be(bytes + pos);
+                float cy = vitro_ios_read_f32_be(bytes + pos + 4);
+                float r = vitro_ios_read_f32_be(bytes + pos + 8);
+                if (isfinite(cx) && isfinite(cy) && isfinite(r) && r >= 0.0f) {
+                    CGContextSetRGBFillColor(
+                        ctx,
+                        bytes[pos + 12] / 255.0,
+                        bytes[pos + 13] / 255.0,
+                        bytes[pos + 14] / 255.0,
+                        bytes[pos + 15] / 255.0
+                    );
+                    CGContextFillEllipseInRect(ctx, CGRectMake(cx - r, cy - r, r * 2.0, r * 2.0));
+                }
+                pos += 16;
+            } else if (cmd == 0x05 && len - pos >= 24) {
                 float x1 = vitro_ios_read_f32_be(bytes + pos);
                 float y1 = vitro_ios_read_f32_be(bytes + pos + 4);
                 float x2 = vitro_ios_read_f32_be(bytes + pos + 8);
                 float y2 = vitro_ios_read_f32_be(bytes + pos + 12);
                 float lw = vitro_ios_read_f32_be(bytes + pos + 16);
-                CGContextSetRGBStrokeColor(
-                    ctx,
-                    bytes[pos + 20] / 255.0,
-                    bytes[pos + 21] / 255.0,
-                    bytes[pos + 22] / 255.0,
-                    bytes[pos + 23] / 255.0
-                );
-                CGContextSetLineWidth(ctx, lw);
-                CGContextBeginPath(ctx);
-                CGContextMoveToPoint(ctx, x1, y1);
-                CGContextAddLineToPoint(ctx, x2, y2);
-                CGContextStrokePath(ctx);
+                if (isfinite(x1) && isfinite(y1) && isfinite(x2) && isfinite(y2) && isfinite(lw)) {
+                    CGContextSetRGBStrokeColor(
+                        ctx,
+                        bytes[pos + 20] / 255.0,
+                        bytes[pos + 21] / 255.0,
+                        bytes[pos + 22] / 255.0,
+                        bytes[pos + 23] / 255.0
+                    );
+                    CGContextSetLineWidth(ctx, fmax(0.0f, lw));
+                    CGContextBeginPath(ctx);
+                    CGContextMoveToPoint(ctx, x1, y1);
+                    CGContextAddLineToPoint(ctx, x2, y2);
+                    CGContextStrokePath(ctx);
+                }
                 pos += 24;
-            } else if (cmd == 0x04 && pos + 16 <= len) {
-                float cx = vitro_ios_read_f32_be(bytes + pos);
-                float cy = vitro_ios_read_f32_be(bytes + pos + 4);
-                float r = vitro_ios_read_f32_be(bytes + pos + 8);
-                CGContextSetRGBFillColor(
-                    ctx,
-                    bytes[pos + 12] / 255.0,
-                    bytes[pos + 13] / 255.0,
-                    bytes[pos + 14] / 255.0,
-                    bytes[pos + 15] / 255.0
-                );
-                CGContextFillEllipseInRect(ctx, CGRectMake(cx - r, cy - r, r * 2.0, r * 2.0));
-                pos += 16;
+            } else if (cmd == 0x06 && len - pos >= 4) {
+                uint8_t r = bytes[pos];
+                uint8_t g = bytes[pos + 1];
+                uint8_t b = bytes[pos + 2];
+                uint8_t a = bytes[pos + 3];
+                if (a < 255) {
+                    CGContextClearRect(ctx, self.bounds);
+                }
+                if (a > 0) {
+                    CGContextSetRGBFillColor(ctx, r / 255.0, g / 255.0, b / 255.0, a / 255.0);
+                    CGContextFillRect(ctx, self.bounds);
+                }
+                pos += 4;
             } else {
                 break;
             }
@@ -814,32 +1134,75 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     if (view == nil) {
         return;
     }
-    if (vitro_ios_key_equals(prop, "opacity")) {
+    if (vitro_ios_key_equals(prop, "animate_ms")) {
+        double ms = vitro_ios_number_from_val(&prop->value, 0.0);
+        if (ms < 0.0) ms = 0.0;
+        if ([view isKindOfClass:[VitroTouchView class]]) {
+            ((VitroTouchView *)view).animateMs = ms;
+        }
+    } else if (vitro_ios_key_equals(prop, "opacity")) {
         double op = vitro_ios_number_from_val(&prop->value, 1.0);
         if (op < 0.0) op = 0.0;
         if (op > 1.0) op = 1.0;
-        view.alpha = (CGFloat)op;
+        double animMs = [view isKindOfClass:[VitroTouchView class]]
+            ? ((VitroTouchView *)view).animateMs
+            : 0.0;
+        if (animMs > 0.0) {
+            [UIView animateWithDuration:(animMs / 1000.0) animations:^{
+                view.alpha = (CGFloat)op;
+            }];
+        } else {
+            view.alpha = (CGFloat)op;
+        }
     } else if (vitro_ios_key_equals(prop, "visible")) {
         view.hidden = !vitro_ios_bool_from_val(&prop->value, YES);
     } else if (vitro_ios_key_equals(prop, "clip")) {
         view.clipsToBounds = vitro_ios_bool_from_val(&prop->value, NO);
+        vitro_ios_sync_decorations(view);
     } else if (vitro_ios_key_equals(prop, "background_color")) {
         UIColor *c = vitro_ios_color_from_val(&prop->value);
         if ([view isKindOfClass:[VitroCanvasUIView class]]) {
             ((VitroCanvasUIView *)view).canvasBgColor = c;
             [view setNeedsDisplay];
         } else {
-            view.backgroundColor = c;
+            double animMs = [view isKindOfClass:[VitroTouchView class]]
+                ? ((VitroTouchView *)view).animateMs
+                : 0.0;
+            if (animMs > 0.0) {
+                [UIView animateWithDuration:(animMs / 1000.0) animations:^{
+                    view.backgroundColor = c;
+                }];
+            } else {
+                view.backgroundColor = c;
+            }
         }
+    } else if (vitro_ios_key_equals(prop, "vibrancy")) {
+        vitro_ios_apply_vibrancy(view, vitro_ios_string_from_val(&prop->value));
+    } else if (vitro_ios_key_equals(prop, "background_gradient")) {
+        vitro_ios_apply_gradient(view, vitro_ios_string_from_val(&prop->value));
     } else if (vitro_ios_key_equals(prop, "border_color")) {
         UIColor *c = vitro_ios_color_from_val(&prop->value);
-        view.layer.borderColor = c ? c.CGColor : nil;
+        if ([view isKindOfClass:[VitroTextField class]]) {
+            VitroTextField *tf = (VitroTextField *)view;
+            tf.baseBorderColor = c;
+            [tf refreshBorderAppearance];
+        } else {
+            view.layer.borderColor = c ? c.CGColor : nil;
+        }
     } else if (vitro_ios_key_equals(prop, "border_width")) {
         double bw = vitro_ios_number_from_val(&prop->value, 0.0);
-        view.layer.borderWidth = (CGFloat)(bw > 0.0 ? bw : 0.0);
+        CGFloat width = (CGFloat)(bw > 0.0 ? bw : 0.0);
+        if ([view isKindOfClass:[VitroTextField class]]) {
+            VitroTextField *tf = (VitroTextField *)view;
+            tf.baseBorderWidth = width;
+            [tf refreshBorderAppearance];
+        } else {
+            view.layer.borderWidth = width;
+        }
     } else if (vitro_ios_key_equals(prop, "border_radius")) {
         double br = vitro_ios_number_from_val(&prop->value, 0.0);
         view.layer.cornerRadius = (CGFloat)(br > 0.0 ? br : 0.0);
+        vitro_ios_sync_decorations(view);
     }
 }
 
@@ -851,8 +1214,19 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
         return;
     }
 
+    BOOL textDirty = NO;
+
+    for (uint16_t i = 0; i < count; i++) {
+        if (vitro_ios_key_equals(&props[i], "animate_ms")) {
+            [self applyCommonLayerProp:&props[i] toView:entry.view];
+        }
+    }
+
     for (uint16_t i = 0; i < count; i++) {
         const vitro_prop_t *p = &props[i];
+        if (vitro_ios_key_equals(p, "animate_ms")) {
+            continue;
+        }
         [self applyCommonLayerProp:p toView:entry.view];
 
         switch (entry.primitive) {
@@ -872,18 +1246,50 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
             case VITRO_PRIM_TEXT: {
                 VitroLabel *lbl = (VitroLabel *)entry.view;
                 if (vitro_ios_key_equals(p, "content")) {
-                    lbl.text = vitro_ios_string_from_val(&p->value) ?: @"";
+                    lbl.rawText = vitro_ios_string_from_val(&p->value) ?: @"";
+                    textDirty = YES;
                 } else if (vitro_ios_key_equals(p, "color")) {
                     lbl.textColor = vitro_ios_color_from_val(&p->value) ?: UIColor.blackColor;
+                    textDirty = YES;
                 } else if (vitro_ios_key_equals(p, "font_family")) {
                     lbl.fontFamily = vitro_ios_string_from_val(&p->value);
-                    lbl.font = vitro_make_uifont(lbl.fontFamily, lbl.fontSize, lbl.fontWeight);
+                    lbl.font = vitro_make_uifont(
+                        lbl.fontFamily, lbl.fontSize, lbl.fontWeight, lbl.tabularNums);
+                    textDirty = YES;
                 } else if (vitro_ios_key_equals(p, "font_size")) {
                     lbl.fontSize = (CGFloat)vitro_ios_number_from_val(&p->value, 14.0);
-                    lbl.font = vitro_make_uifont(lbl.fontFamily, lbl.fontSize, lbl.fontWeight);
+                    lbl.font = vitro_make_uifont(
+                        lbl.fontFamily, lbl.fontSize, lbl.fontWeight, lbl.tabularNums);
+                    textDirty = YES;
                 } else if (vitro_ios_key_equals(p, "font_weight")) {
                     lbl.fontWeight = vitro_uifont_weight(&p->value);
-                    lbl.font = vitro_make_uifont(lbl.fontFamily, lbl.fontSize, lbl.fontWeight);
+                    lbl.font = vitro_make_uifont(
+                        lbl.fontFamily, lbl.fontSize, lbl.fontWeight, lbl.tabularNums);
+                    textDirty = YES;
+                } else if (vitro_ios_key_equals(p, "tabular_nums")) {
+                    lbl.tabularNums = vitro_ios_bool_from_val(&p->value, NO);
+                    lbl.font = vitro_make_uifont(
+                        lbl.fontFamily, lbl.fontSize, lbl.fontWeight, lbl.tabularNums);
+                    textDirty = YES;
+                } else if (vitro_ios_key_equals(p, "letter_spacing")) {
+                    if (p->value.type == VITRO_VAL_NIL) {
+                        lbl.hasLetterSpacing = NO;
+                        lbl.letterSpacing = 0.0;
+                    } else {
+                        lbl.hasLetterSpacing = YES;
+                        lbl.letterSpacing = vitro_ios_number_from_val(&p->value, 0.0);
+                    }
+                    textDirty = YES;
+                } else if (vitro_ios_key_equals(p, "text_overflow")) {
+                    NSString *ov = vitro_ios_string_from_val(&p->value);
+                    if ([ov isEqualToString:@"ellipsis"]) {
+                        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+                    } else if ([ov isEqualToString:@"clip"]) {
+                        lbl.lineBreakMode = NSLineBreakByClipping;
+                    } else {
+                        lbl.lineBreakMode = NSLineBreakByWordWrapping;
+                    }
+                    textDirty = YES;
                 } else if (vitro_ios_key_equals(p, "max_lines")) {
                     if (p->value.type == VITRO_VAL_INT64) {
                         lbl.numberOfLines = (NSInteger)MAX(0, p->value.as.int64_val);
@@ -897,6 +1303,7 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
                     } else {
                         lbl.textAlignment = NSTextAlignmentLeft;
                     }
+                    textDirty = YES;
                 }
                 break;
             }
@@ -910,6 +1317,9 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
                 } else if (vitro_ios_key_equals(p, "placeholder_color")) {
                     tf.placeholderColor = vitro_ios_color_from_val(&p->value);
                     [tf applyPlaceholder];
+                } else if (vitro_ios_key_equals(p, "focus_ring_color")) {
+                    tf.focusRingColor = vitro_ios_color_from_val(&p->value);
+                    [tf refreshBorderAppearance];
                 } else if (vitro_ios_key_equals(p, "secure")) {
                     tf.secureTextEntry = vitro_ios_bool_from_val(&p->value, NO);
                 } else if (vitro_ios_key_equals(p, "disabled")) {
@@ -920,15 +1330,23 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
                     tf.textColor = vitro_ios_color_from_val(&p->value) ?: UIColor.blackColor;
                 } else if (vitro_ios_key_equals(p, "font_family")) {
                     tf.fontFamily = vitro_ios_string_from_val(&p->value);
-                    tf.font = vitro_make_uifont(tf.fontFamily, tf.fontSize, tf.fontWeight);
+                    tf.font = vitro_make_uifont(
+                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
                     [tf applyPlaceholder];
                 } else if (vitro_ios_key_equals(p, "font_size")) {
                     tf.fontSize = (CGFloat)vitro_ios_number_from_val(&p->value, 14.0);
-                    tf.font = vitro_make_uifont(tf.fontFamily, tf.fontSize, tf.fontWeight);
+                    tf.font = vitro_make_uifont(
+                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
                     [tf applyPlaceholder];
                 } else if (vitro_ios_key_equals(p, "font_weight")) {
                     tf.fontWeight = vitro_uifont_weight(&p->value);
-                    tf.font = vitro_make_uifont(tf.fontFamily, tf.fontSize, tf.fontWeight);
+                    tf.font = vitro_make_uifont(
+                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
+                    [tf applyPlaceholder];
+                } else if (vitro_ios_key_equals(p, "tabular_nums")) {
+                    tf.tabularNums = vitro_ios_bool_from_val(&p->value, NO);
+                    tf.font = vitro_make_uifont(
+                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
                     [tf applyPlaceholder];
                 } else if (vitro_ios_key_equals(p, "align")) {
                     NSString *al = vitro_ios_string_from_val(&p->value);
@@ -952,7 +1370,18 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
                             img = [UIImage imageNamed:src];
                         }
                         iv.image = img;
+                    } else {
+                        iv.image = nil;
                     }
+                } else if (vitro_ios_key_equals(p, "symbol")) {
+                    NSString *sym = vitro_ios_string_from_val(&p->value);
+                    if (sym != nil && sym.length > 0) {
+                        iv.image = [UIImage systemImageNamed:sym];
+                    } else {
+                        iv.image = nil;
+                    }
+                } else if (vitro_ios_key_equals(p, "symbol_color")) {
+                    iv.tintColor = vitro_ios_color_from_val(&p->value);
                 } else if (vitro_ios_key_equals(p, "fit")) {
                     NSString *fit = vitro_ios_string_from_val(&p->value);
                     if ([fit isEqualToString:@"cover"]) {
@@ -1012,6 +1441,10 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
             }
         }
     }
+
+    if (textDirty && entry.primitive == VITRO_PRIM_TEXT) {
+        [(VitroLabel *)entry.view applyTextContentAndAttributes];
+    }
 }
 
 - (void)syncFrameForEntry:(VitroIOSNodeEntry *)entry {
@@ -1041,6 +1474,7 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     }
 
     entry.view.frame = CGRectMake(localX, localY, localW, localH);
+    vitro_ios_sync_decorations(entry.view);
 }
 
 - (void)handleSetFrame:(uint32_t)nodeId x:(float)x y:(float)y w:(float)w h:(float)h {
@@ -1111,7 +1545,10 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
         [child.view removeFromSuperview];
     }
     NSUInteger count = parent.containerView.subviews.count;
-    NSInteger clamped = (index <= count) ? (NSInteger)index : (NSInteger)count;
+    NSUInteger offset = (vitro_ios_find_vibrancy_view(parent.containerView) != nil) ? 1 : 0;
+    NSInteger clamped = ((NSUInteger)index + offset <= count)
+        ? (NSInteger)((NSUInteger)index + offset)
+        : (NSInteger)count;
     [parent.containerView insertSubview:child.view atIndex:clamped];
 
     [self syncFrameForEntry:child];
@@ -1295,7 +1732,7 @@ int vitro_ios_measure_text_batch(
             default: weight = UIFontWeightRegular; break;
         }
 
-        UIFont *font = vitro_make_uifont(family, size, weight);
+        UIFont *font = vitro_make_uifont(family, size, weight, NO);
         NSString *text = @"";
         if (q->text != NULL && q->text_len > 0) {
             text = [[NSString alloc] initWithBytes:q->text
