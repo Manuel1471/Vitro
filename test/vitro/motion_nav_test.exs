@@ -155,32 +155,125 @@ defmodule Vitro.MotionNavTest do
     end
   end
 
-  describe "showcase examples smoke verification" do
-    test "examples/notes_app.exs and examples/beam_monitor_app.exs compile and run in Runtime + Memory" do
-      Code.require_file("../../examples/notes_app.exs", __DIR__)
-      Code.require_file("../../examples/beam_monitor_app.exs", __DIR__)
+  describe "showcase application verification" do
+    defp find_nodes_by_primitive(driver, primitive) do
+      driver
+      |> Memory.snapshot()
+      |> Map.fetch!(:nodes)
+      |> Map.values()
+      |> Enum.filter(&(&1.primitive == primitive))
+    end
 
-      {:ok, notes_driver} = start_supervised(Memory, id: :notes_driver)
+    defp find_node_id_by_text(driver, text) do
+      driver
+      |> Memory.snapshot()
+      |> Map.fetch!(:nodes)
+      |> Enum.find_value(fn {id, n} ->
+        if n.primitive == :text and n.props[:content] == text, do: id
+      end)
+    end
 
-      {:ok, notes_rt} =
-        start_supervised({Vitro.Runtime, app: NotesApp, driver: notes_driver}, id: :notes_rt)
+    test "examples/vitro_showcase.exs runs in Desktop (1120x720) and Mobile (402x874) across all 4 tabs" do
+      Code.require_file("../../examples/vitro_showcase.exs", __DIR__)
 
-      assert Vitro.Runtime.render_count(notes_rt) >= 1
-      assert Memory.node_count(notes_driver) > 10
-      assert length(Vitro.Runtime.app_state(notes_rt).notes) == 1000
+      {:ok, driver} = start_supervised(Memory, id: :showcase_driver)
 
-      {:ok, mon_driver} = start_supervised(Memory, id: :mon_driver)
-
-      {:ok, mon_rt} =
+      {:ok, rt} =
         start_supervised(
           {Vitro.Runtime,
-           app: BeamMonitorApp, app_opts: [auto_refresh: false], driver: mon_driver},
-          id: :mon_rt
+           app: VitroShowcaseApp,
+           app_opts: [auto_refresh: false, store_path: nil, viewport: {1120.0, 720.0}],
+           driver: driver,
+           viewport: {1120.0, 720.0}},
+          id: :showcase_rt
         )
 
-      assert Vitro.Runtime.render_count(mon_rt) >= 1
-      assert Memory.node_count(mon_driver) > 5
-      assert Vitro.Runtime.app_state(mon_rt).active_tab == :overview
+      on_exit(fn ->
+        if Process.alive?(rt) do
+          st = Vitro.Runtime.app_state(rt)
+          _ = Vitro.Telemetry.detach(st.telemetry_handler_id)
+          if is_pid(st.store) and Process.alive?(st.store), do: GenServer.stop(st.store)
+        end
+      end)
+
+      # Tab 1 (:live) in Desktop mode: mounts Canvas 2D binary commands
+      assert Vitro.Runtime.render_count(rt) >= 1
+      assert Vitro.Runtime.app_state(rt).active_tab == :live
+      assert [canvas_node | _] = find_nodes_by_primitive(driver, :canvas)
+      assert is_binary(canvas_node.props[:commands])
+      assert byte_size(canvas_node.props[:commands]) > 0
+
+      # Tab 2 (:data) 100k DataTable mounts O(1) virtualized rows (total window nodes bounded)
+      data_tab_id = find_node_id_by_text(driver, "100k Dataset")
+      assert is_integer(data_tab_id)
+
+      :ok =
+        Memory.simulate_event(driver, %Vitro.Protocol.Event{
+          type: :pointer_down,
+          node_id: data_tab_id,
+          data: %{x: 1.0, y: 1.0, button: 1, modifiers: 0}
+        })
+
+      assert Vitro.Runtime.app_state(rt).active_tab == :data
+      assert Memory.node_count(driver) < 250
+      [sv | _] = find_nodes_by_primitive(driver, :scroll_view)
+      assert length(sv.children) < 60
+
+      # Tab 3 (:form) Form + DatePicker + ColorPicker
+      form_tab_id = find_node_id_by_text(driver, "Forms & Controls")
+      assert is_integer(form_tab_id)
+
+      :ok =
+        Memory.simulate_event(driver, %Vitro.Protocol.Event{
+          type: :pointer_down,
+          node_id: form_tab_id,
+          data: %{x: 1.0, y: 1.0, button: 1, modifiers: 0}
+        })
+
+      assert Vitro.Runtime.app_state(rt).active_tab == :form
+      assert length(find_nodes_by_primitive(driver, :text_input)) >= 3
+
+      # Tab 4 (:otp) supervised Component crash recovery
+      otp_tab_id = find_node_id_by_text(driver, "OTP & Store")
+      assert is_integer(otp_tab_id)
+
+      :ok =
+        Memory.simulate_event(driver, %Vitro.Protocol.Event{
+          type: :pointer_down,
+          node_id: otp_tab_id,
+          data: %{x: 1.0, y: 1.0, button: 1, modifiers: 0}
+        })
+
+      assert Vitro.Runtime.app_state(rt).active_tab == :otp
+      assert is_integer(find_node_id_by_text(driver, "ResilientWorker"))
+
+      kill_btn_id = find_node_id_by_text(driver, "Kill Component (Test OTP)")
+      assert is_integer(kill_btn_id)
+
+      :ok =
+        Memory.simulate_event(driver, %Vitro.Protocol.Event{
+          type: :pointer_down,
+          node_id: kill_btn_id,
+          data: %{x: 1.0, y: 1.0, button: 1, modifiers: 0}
+        })
+
+      # Allow supervisor restart + runtime rebind to settle
+      Process.sleep(30)
+      _ = Vitro.Runtime.render_count(rt)
+      assert Process.alive?(rt)
+      assert is_integer(find_node_id_by_text(driver, "ResilientWorker"))
+      assert Vitro.Runtime.app_state(rt).crash_recoveries >= 1
+
+      # Switch to Mobile viewport (402x874) via :window_resize and verify mobile layout mounts cleanly
+      :ok =
+        Memory.simulate_event(driver, %Vitro.Protocol.Event{
+          type: :window_resize,
+          node_id: 1,
+          data: %{width: 402.0, height: 874.0}
+        })
+
+      assert Vitro.Runtime.app_state(rt).viewport == {402.0, 874.0}
+      assert Memory.node_count(driver) > 10
     end
   end
 end

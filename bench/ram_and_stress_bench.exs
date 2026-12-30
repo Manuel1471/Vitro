@@ -7,7 +7,6 @@ defmodule Vitro.Bench.RamAndStress do
   alias Vitro.Protocol.Event
   alias Vitro.PubSub
   alias Vitro.Runtime
-  alias Vitro.Store
   alias Vitro.TextMetrics.Cache
   alias Vitro.VirtualList
 
@@ -227,7 +226,7 @@ defmodule Vitro.Bench.RamAndStress do
     s2 = bench_baseline_memory()
     s3 = bench_virtual_list_100k()
     s4 = bench_heavy_concurrent_otp()
-    s5 = bench_vitro_studio_heavy()
+    s5 = bench_vitro_showcase_heavy()
 
     print_markdown_summary(s1, s2, s3, s4, s5)
   end
@@ -535,21 +534,20 @@ defmodule Vitro.Bench.RamAndStress do
     end
   end
 
-  # --- Scenario 5: Real App (VitroStudioApp) Heavy State Stress ---
+  # --- Scenario 5: Real App (VitroShowcaseApp) 4-Tab Stress ---
 
-  defp bench_vitro_studio_heavy do
+  defp bench_vitro_showcase_heavy do
     root = Path.expand("..", __DIR__)
-    studio_path = Path.join(root, "examples/vitro_studio.exs")
-    unless Code.ensure_loaded?(VitroStudioApp), do: Code.require_file(studio_path)
+    showcase_path = Path.join(root, "examples/vitro_showcase.exs")
+    unless Code.ensure_loaded?(VitroShowcaseApp), do: Code.require_file(showcase_path)
 
     dets_path =
       Path.join(
         System.tmp_dir!(),
-        "vitro_studio_bench_#{System.unique_integer([:positive])}.dets"
+        "vitro_showcase_bench_#{System.unique_integer([:positive])}.dets"
       )
 
-    seed_studio_dets(dets_path, 2_000, 200)
-
+    File.rm(dets_path)
     full_gc()
     ram_before_mb = erlang_total_mb()
 
@@ -558,29 +556,29 @@ defmodule Vitro.Bench.RamAndStress do
 
     {:ok, runtime} =
       Runtime.start_link(
-        app: VitroStudioApp,
-        app_opts: [store_path: dets_path, auto_refresh: false],
+        app: VitroShowcaseApp,
+        app_opts: [store_path: dets_path, auto_refresh: false, viewport: {1120.0, 720.0}],
         driver: driver,
         text_cache: cache,
-        viewport: {960.0, 640.0},
+        viewport: {1120.0, 720.0},
         frame_interval_ms: 0
       )
 
-    store_pid = Runtime.app_state(runtime).store
+    initial_state = Runtime.app_state(runtime)
+    store_pid = initial_state.store
+    telemetry_handler_id = initial_state.telemetry_handler_id
 
     try do
-      app_state = Runtime.app_state(runtime)
-      2_000 = length(app_state.tasks)
-      200 = length(app_state.notes)
-
+      :ok = Runtime.flush(runtime)
       peak_bytes = :erlang.memory(:total)
       initial_nodes = Memory.node_count(driver)
 
-      # Execute 100 realistic UI interactions across Tasks, Notes, and BEAM Live tabs
+      # Execute 100 realistic UI interactions across all 4 tabs:
+      # Live Canvas + 100k DataTable + Form/Pickers/RichText + OTP Lab
       {timings_rev, max_nodes, peak_bytes} =
         Enum.reduce(1..100, {[], initial_nodes, peak_bytes}, fn step, {times, max_n, peak_b} ->
           t0 = System.monotonic_time(:microsecond)
-          perform_studio_interaction(driver, runtime, step)
+          perform_showcase_interaction(driver, runtime, step)
           :ok = Runtime.flush(runtime)
           t1 = System.monotonic_time(:microsecond)
 
@@ -591,12 +589,21 @@ defmodule Vitro.Bench.RamAndStress do
 
       final_nodes = Memory.node_count(driver)
       final_app_state = Runtime.app_state(runtime)
-      10 = final_app_state.gc_count
-      true = final_app_state.beam.sample_seq >= 31
-      :tasks = final_app_state.active_tab
+      true = final_app_state.gc_count >= 10
+      true = final_app_state.crash_recoveries >= 1
+      true = final_app_state.rich_link_clicks >= 10
+      true = final_app_state.form_submitted != nil
+      :live = final_app_state.active_tab
       stats = latency_stats(Enum.reverse(timings_rev))
 
-      stop_and_wait([runtime, store_pid, driver, cache])
+      worker_pids =
+        case Runtime.component_pid(runtime, :resilient_worker) do
+          {:ok, pid} -> [pid]
+          _ -> []
+        end
+
+      _ = Vitro.Telemetry.detach(telemetry_handler_id)
+      stop_and_wait([runtime, store_pid, driver, cache] ++ worker_pids)
       File.rm(dets_path)
       full_gc()
 
@@ -614,87 +621,106 @@ defmodule Vitro.Bench.RamAndStress do
         os_rss_mb: os_rss_after_mb
       }
     after
+      _ = Vitro.Telemetry.detach(telemetry_handler_id)
       safe_stop([runtime, store_pid, driver, cache])
       File.rm(dets_path)
     end
   end
 
-  defp seed_studio_dets(dets_path, task_count, note_count) do
-    File.rm(dets_path)
-    {:ok, store} = Store.start_link(path: dets_path)
-
-    tasks =
-      for i <- 1..task_count do
-        %{
-          id: i,
-          title: "Task ##{i}: Verify BEAM frame budget & memory telemetry",
-          done: rem(i, 3) == 0
-        }
-      end
-
-    notes =
-      for i <- 1..note_count do
-        %{
-          id: i,
-          title: "Engineering Note ##{i}",
-          body:
-            "Vitro Studio stress note #{i}: CoreText layout, ETS cache, and DETS persistence benchmark."
-        }
-      end
-
-    :ok = Store.put(store, :tasks, tasks)
-    :ok = Store.put(store, :notes, notes)
-    :ok = Store.sync(store)
-    stop_and_wait([store])
-  end
-
-  defp perform_studio_interaction(driver, runtime, step) do
+  defp perform_showcase_interaction(driver, runtime, step) do
     case rem(step, 10) do
       1 ->
-        # Switch to Tasks tab and reset filter to All
-        click_text(driver, "Tasks")
+        # Tab 1 (Live Canvas): switch to Live Telemetry and push a 1s BEAM sample tick
+        click_text(driver, "Live Telemetry")
         :ok = Runtime.flush(runtime)
-        click_text(driver, "All")
+        :ok = Runtime.send_app_message(runtime, :tick)
 
       2 ->
-        # Filter Active tasks
-        click_text(driver, "Active")
-
-      3 ->
-        # Scroll Tasks VirtualList deep into 2,000 items
-        scroll_y = rem(step * 4_321, 90_000) * 1.0
-        scroll_first_list(driver, scroll_y)
-
-      4 ->
-        # Filter Done tasks
-        click_text(driver, "Done")
-
-      5 ->
-        # Switch to Notes tab
-        click_text(driver, "Notes")
-
-      6 ->
-        # Scroll Notes VirtualList across 200 notes
-        scroll_y = rem(step * 543, 10_000) * 1.0
-        scroll_first_list(driver, scroll_y)
-
-      7 ->
-        # Switch to BEAM Live tab
-        click_text(driver, "BEAM Live")
-
-      8 ->
-        # Trigger live BEAM telemetry tick
-        :ok = Runtime.send_app_message(runtime, :tick)
-
-      9 ->
-        # Click Run Garbage Collect button
+        # Tab 1 (Live Canvas): run garbage collection button (animate_ms: 120)
         click_text(driver, "Run Garbage Collect")
 
-      0 ->
-        # Trigger another tick then return to Tasks tab
-        :ok = Runtime.send_app_message(runtime, :tick)
+      3 ->
+        # Tab 2 (100k DataTable): switch tab and sort by Latency
+        click_text(driver, "100k Dataset")
         :ok = Runtime.flush(runtime)
-        click_text(driver, "Tasks")
+        click_text(driver, "Latency (ms)")
+
+      4 ->
+        # Tab 2 (100k DataTable): scroll deep across 100,000 virtualized rows
+        scroll_y = rem(step * 43_217, 3_300_000) * 1.0
+        scroll_first_list(driver, scroll_y)
+
+      5 ->
+        # Tab 2 (100k DataTable): filter dataset & restore full 100k view on alternating cycles
+        query = if rem(div(step, 10), 2) == 0, do: "canvas", else: ""
+        change_first_input(driver, query)
+
+      6 ->
+        # Tab 3 (Form + Pickers + RichText): switch tab and validate/submit form
+        click_text(driver, "Forms & Controls")
+        :ok = Runtime.flush(runtime)
+        click_text(driver, "Validate & Submit")
+
+      7 ->
+        # Tab 3 (Form + Pickers + RichText): click RichText interactive link
+        click_text(driver, "Inspect Live Link")
+
+      8 ->
+        # Tab 4 (OTP Lab): switch tab and increment supervised ResilientWorker component
+        click_text(driver, "OTP & Store")
+        :ok = Runtime.flush(runtime)
+        click_text(driver, "+1 Worker")
+
+      9 ->
+        # Tab 4 (OTP Lab): test OTP crash recovery on first cycle, persist DETS scratchpad on others
+        if step <= 20 do
+          prev_recoveries = Runtime.app_state(runtime).crash_recoveries
+          click_text(driver, "Kill Component (Test OTP)")
+          await_showcase_recovery(runtime, prev_recoveries + 1)
+        else
+          change_first_input(driver, "Vitro Showcase step #{step}")
+          :ok = Runtime.flush(runtime)
+          click_text(driver, "Save to DETS")
+        end
+
+      0 ->
+        # Return to Live Telemetry tab
+        click_text(driver, "Live Telemetry")
+    end
+  end
+
+  defp await_showcase_recovery(runtime, target_count) do
+    deadline = System.monotonic_time(:millisecond) + 2_000
+    do_await_showcase_recovery(runtime, target_count, deadline)
+  end
+
+  defp do_await_showcase_recovery(runtime, target_count, deadline) do
+    :ok = Runtime.flush(runtime)
+
+    if Runtime.app_state(runtime).crash_recoveries >= target_count do
+      :ok
+    else
+      if System.monotonic_time(:millisecond) >= deadline do
+        raise "timeout waiting for VitroShowcaseApp.ResilientWorker OTP recovery"
+      end
+
+      Process.sleep(5)
+      do_await_showcase_recovery(runtime, target_count, deadline)
+    end
+  end
+
+  defp change_first_input(driver, text) do
+    case find_node_id_by_primitive(driver, :text_input) do
+      nil ->
+        :ok
+
+      input_id ->
+        :ok =
+          Memory.simulate_event(driver, %Event{
+            type: :text_change,
+            node_id: input_id,
+            data: %{text: text}
+          })
     end
   end
 
@@ -916,7 +942,7 @@ defmodule Vitro.Bench.RamAndStress do
     )
 
     IO.puts(
-      "| 5. VitroStudioApp Heavy (2,000 tasks, 200 notes, 100 interactions) | #{fmt(s5.avg_ms, 3)} | #{fmt(s5.p95_ms, 3)} | #{s5.max_mounted_nodes} (final #{s5.final_mounted_nodes}) | #{fmt(s5.ram_before_mb, 2)} / #{fmt(s5.ram_peak_mb, 2)} / #{fmt(s5.ram_post_gc_mb, 2)} | clean DETS | OS RSS #{fmt(s5.os_rss_mb, 2)} MB |"
+      "| 5. VitroShowcaseApp 4-Tab Stress (Canvas, 100k DataTable, Form, OTP, 100 steps) | #{fmt(s5.avg_ms, 3)} | #{fmt(s5.p95_ms, 3)} | #{s5.max_mounted_nodes} (final #{s5.final_mounted_nodes}) | #{fmt(s5.ram_before_mb, 2)} / #{fmt(s5.ram_peak_mb, 2)} / #{fmt(s5.ram_post_gc_mb, 2)} | clean DETS | OS RSS #{fmt(s5.os_rss_mb, 2)} MB |"
     )
 
     IO.puts("")

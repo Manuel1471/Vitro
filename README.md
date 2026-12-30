@@ -10,14 +10,16 @@ Vitro keeps **90%+ of the framework in pure Elixir** and talks to thin, stateles
 
 - **Zero External Dependencies:** `deps: []` in `mix.exs` — compiles and runs tests completely offline.
 - **Incremental Reconciler (`Vitro.Reconciler`):** `O(1)` `:memo` subtree skip, `O(n)` keyed/unkeyed matching, `O(n log n)` LIS minimal child moves, and selective layout dirty-tracking.
-- **Pure-Elixir Flexbox Layout (`Vitro.Layout`):** `:column` / `:row`, `flex_grow` / `flex_shrink`, `justify`, `align`, `padding` / `margin` / `gap`, `:absolute` positioning, `O(1)` dirty-ancestor skipping & subtree shifting, and lock-free ETS + `:atomics` `Vitro.TextMetrics.Cache`.
-- **OTP Fault Tolerance (`Vitro.Runtime`, `Vitro.Component`):** Stateful components run in supervised `Vitro.Runtime.ComponentServer` processes under a `DynamicSupervisor`. Crashed components restart and heal automatically without closing the window or losing sibling state.
-- **Ergonomic UI & Widget Kit:** Function-based `Vitro.UI` DSL, `:light` / `:dark` `Vitro.Theme`, 13 pure-Elixir `Vitro.Widgets`, `Vitro.VirtualList` (`O(1)` windowing for 100k+ rows), `Vitro.Animation` (`Tween` + semi-implicit Euler `Spring`), `Vitro.Router`, `Vitro.Desktop`, and `Vitro.HotReload`.
-- **BEAM Superpowers:** `Vitro.DevTools.Inspector` & `Profiler`, `Vitro.Store` (ETS + optional DETS), `Vitro.Async` (monotonic generation tokens), `Vitro.PubSub`, and `Vitro.Accessibility` (semantic tree extraction + WCAG 2.1 contrast auditing).
+- **Pure-Elixir Flexbox Layout & Performance (`Vitro.Layout`):** `:column` / `:row`, `flex_grow` / `flex_shrink`, `justify`, `align`, `padding` / `margin` / `gap`, `:absolute` positioning, `O(1)` dirty-ancestor skipping & subtree shifting, lock-free ETS + `:atomics` `Vitro.TextMetrics.Cache`, **single-batch `TextMetrics` pre-warming** (at most 1 measurer/NIF boundary call per frame for all dirty `:text` nodes), and **ultra-compact Desktop ERTS VM tuning** (`Vitro.Packager.desktop_vm_args/0`).
+- **OTP Fault Tolerance & Multi-Window (`Vitro.Runtime`, `Vitro.Component`, `Vitro.WindowManager`):** Stateful components run in supervised `Vitro.Runtime.ComponentServer` processes under a `DynamicSupervisor` with **component render memoization** (`O(1)` skip when `props` and `state` are unchanged). Crashed components restart and heal automatically without closing the window or losing sibling state. `Vitro.WindowManager` manages multiple independent windows with `:DOWN` auto-cleanup and broadcast support.
+- **Ergonomic UI, Widgets, Forms & 2D Canvas:** Function-based `Vitro.UI` DSL, `:light` / `:dark` `Vitro.Theme`, `Vitro.Widgets` & `Vitro.Widgets.Advanced` (`data_table/3`, `rich_text/2`, `date_picker/2`, `color_picker/2`), `Vitro.VirtualList` (`O(1)` windowing for 100k+ rows), `Vitro.Form` (immutable rule-based validation), `Vitro.Canvas` (zero-copy `iodata` Big-Endian 2D opcodes `clear`, `fill_rect`, `fill_rounded_rect`, `stroke_rect`, `fill_circle`, `stroke_line` + `gradient/2`), `Vitro.Animation` (`Tween` + semi-implicit Euler `Spring`), `Vitro.Router`, `Vitro.Desktop`, `Vitro.Tray`, `Vitro.HotReload`, and `Tab` / `Shift+Tab` keyboard focus cycling.
+- **Native Visual & GPU Polish:** Supports `vibrancy` (`NSVisualEffectView` / `UIVisualEffectView`), SF Symbols (`symbol`, `symbol_color`), GPU linear gradients (`background_gradient`), precision typography (`tabular_nums`, `letter_spacing`, `text_overflow: "ellipsis"`), `focus_ring_color`, and GPU-accelerated property transitions (`animate_ms`).
+- **BEAM Superpowers:** `Vitro.DevTools.Inspector`, `Profiler`, & `Overlay`, `Vitro.Store` (ETS + optional DETS), `Vitro.Async` (monotonic generation tokens), `Vitro.PubSub`, and `Vitro.Accessibility` (semantic tree extraction + WCAG 2.1 contrast auditing).
 - **Multiplatform Desktop & Mobile:**
   - **macOS:** Working AppKit host (`priv/vitro_macos_host`) + CoreText NIF (`priv/vitro_macos_nif.so`)
+  - **iOS Simulator:** UIKit host (`priv/VitroIOSHost.app`) via `mix vitro.ios` with Safe Area & mobile lifecycle/gesture support
   - **Headless Testing:** `Vitro.Driver.Memory` for deterministic `ExUnit` verification
-  - **Linux (GTK4/Pango), Windows (Win32/DirectWrite), iOS (UIKit), Android (JNI/ALooper):** `Vitro.Driver` modules and C/Obj-C drivers implemented against frozen C ABI v1 (`Vitro.Driver.Platform`, `Vitro.Mobile.Lifecycle`, `Vitro.Mobile.Gesture`, `Vitro.Packager`).
+  - **Linux (GTK4/Pango/Cairo), Windows (Win32/DirectWrite/GDI), iOS (UIKit), Android (JNI/ALooper):** `Vitro.Driver` modules and C/Obj-C drivers implemented against frozen C ABI v1 (`Vitro.Driver.Platform`, `Vitro.Mobile.Lifecycle`, `Vitro.Mobile.Gesture`, `Vitro.Packager`).
 
 ---
 
@@ -45,17 +47,21 @@ mix vitro.compile_native
 mix test
 ```
 
-Run the included showcase applications on macOS with live hot-reloading:
+Run the responsive cross-platform showcase application (`VitroShowcaseApp`) on macOS Desktop with live hot-reloading or in the iPhone Simulator:
 
 ```bash
-mix vitro.run examples/counter_app.exs --hot-reload
-mix vitro.run examples/notes_app.exs --hot-reload
-mix vitro.run examples/beam_monitor_app.exs --hot-reload
+# Desktop (macOS AppKit, 1120x720 with hot reload)
+mix vitro.run examples/vitro_showcase.exs --hot-reload --width 1120 --height 720
+
+# Mobile (iOS Simulator)
+mix vitro.ios examples/vitro_showcase.exs
 ```
 
-Package a desktop bundle or check mobile toolchains:
+Run benchmarks, package a desktop bundle, or check mobile toolchains:
 
 ```bash
+mix run bench/ram_and_stress_bench.exs
+mix run bench/release_rss_bench.exs
 mix vitro.build --target macos --name "MyApp" --app MyApp --dry-run
 mix vitro.mobile --ios --android --check
 ```

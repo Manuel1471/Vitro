@@ -5,7 +5,7 @@ defmodule Mix.Tasks.Vitro.Ios do
 
   ## Usage
 
-      mix vitro.ios [examples/ios_mobile_app.exs] [--device UUID_OR_NAME] [--port 47891]
+      mix vitro.ios [examples/vitro_showcase.exs] [--device UUID_OR_NAME] [--port 47891]
 
   Options:
 
@@ -24,7 +24,7 @@ defmodule Mix.Tasks.Vitro.Ios do
 
   @shortdoc "Runs a Vitro application in the iOS Simulator"
 
-  @default_app_path "examples/ios_mobile_app.exs"
+  @default_app_path "examples/vitro_showcase.exs"
   @default_device "iPhone 17 Pro"
   @default_port 47891
   @bundle_id "dev.vitro.ios.host"
@@ -54,7 +54,7 @@ defmodule Mix.Tasks.Vitro.Ios do
         _ ->
           Mix.raise(
             "Expected at most one Vitro.App module or .exs path.\n" <>
-              "Usage: mix vitro.ios [examples/ios_mobile_app.exs] [--device UUID_OR_NAME] [--port 47891]"
+              "Usage: mix vitro.ios [examples/vitro_showcase.exs] [--device UUID_OR_NAME] [--port 47891]"
           )
       end
 
@@ -83,6 +83,7 @@ defmodule Mix.Tasks.Vitro.Ios do
     {:ok, runtime} =
       Runtime.start_link(
         app: app_module,
+        app_opts: [viewport: @viewport],
         driver_mod: IOSSimulator,
         driver: driver,
         text_cache: text_cache,

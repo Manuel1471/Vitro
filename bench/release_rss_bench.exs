@@ -7,7 +7,7 @@ defmodule Vitro.Bench.ReleaseRss do
 
   def run do
     root = Path.expand("..", __DIR__)
-    studio_path = Path.join(root, "examples/vitro_studio.exs")
+    showcase_path = Path.join(root, "examples/vitro_showcase.exs")
     unique = System.unique_integer([:positive])
     tmp_dir = Path.join(System.tmp_dir!(), "vitro_release_bench_#{unique}")
     build_path = Path.join(tmp_dir, "build_prod")
@@ -20,7 +20,7 @@ defmodule Vitro.Bench.ReleaseRss do
     try do
       IO.puts("\n=== Vitro Desktop ERTS Tuning: 3-Mode RSS & Cold-Start Benchmark ===")
       IO.puts("Elixir #{System.version()} | OTP #{:erlang.system_info(:otp_release)}")
-      IO.puts("Target app: VitroStudioApp + Vitro.Runtime + Driver.Memory + TextMetrics.Cache")
+      IO.puts("Target app: VitroShowcaseApp + Vitro.Runtime + Driver.Memory + TextMetrics.Cache")
       IO.puts("Desktop ERTS flags: #{tuned_flags}\n")
 
       write_probe_script(probe_path)
@@ -30,14 +30,14 @@ defmodule Vitro.Bench.ReleaseRss do
       IO.puts("Running #{@iterations} cold-start iterations per mode (+ 1 warmup)...\n")
 
       # Warmup once per mode so OS filesystem cache is comparable
-      _ = run_dev_probe(root, probe_path, studio_path, Path.join(tmp_dir, "w_dev.dets"))
+      _ = run_dev_probe(root, probe_path, showcase_path, Path.join(tmp_dir, "w_dev.dets"))
 
       _ =
         run_prod_probe(
           root,
           release_bin,
           probe_path,
-          studio_path,
+          showcase_path,
           Path.join(tmp_dir, "w_prod.dets")
         )
 
@@ -46,7 +46,7 @@ defmodule Vitro.Bench.ReleaseRss do
           root,
           release_bin,
           probe_path,
-          studio_path,
+          showcase_path,
           Path.join(tmp_dir, "w_tuned.dets"),
           tuned_flags
         )
@@ -54,19 +54,19 @@ defmodule Vitro.Bench.ReleaseRss do
       dev_runs =
         for i <- 1..@iterations do
           dets = Path.join(tmp_dir, "dev_#{i}.dets")
-          run_dev_probe(root, probe_path, studio_path, dets)
+          run_dev_probe(root, probe_path, showcase_path, dets)
         end
 
       prod_runs =
         for i <- 1..@iterations do
           dets = Path.join(tmp_dir, "prod_#{i}.dets")
-          run_prod_probe(root, release_bin, probe_path, studio_path, dets)
+          run_prod_probe(root, release_bin, probe_path, showcase_path, dets)
         end
 
       tuned_runs =
         for i <- 1..@iterations do
           dets = Path.join(tmp_dir, "tuned_#{i}.dets")
-          run_tuned_prod_probe(root, release_bin, probe_path, studio_path, dets, tuned_flags)
+          run_tuned_prod_probe(root, release_bin, probe_path, showcase_path, dets, tuned_flags)
         end
 
       dev_summary = summarize(dev_runs)
@@ -106,12 +106,12 @@ defmodule Vitro.Bench.ReleaseRss do
     {(t1 - t0) / 1_000.0, release_bin}
   end
 
-  defp run_prod_probe(root, release_bin, probe_path, studio_path, dets_path, extra_env \\ []) do
+  defp run_prod_probe(root, release_bin, probe_path, showcase_path, dets_path, extra_env \\ []) do
     eval_expr = "Code.eval_file(#{inspect(probe_path)})"
 
     env =
       [
-        {~c"VITRO_STUDIO_PATH", String.to_charlist(studio_path)},
+        {~c"VITRO_SHOWCASE_PATH", String.to_charlist(showcase_path)},
         {~c"VITRO_DETS_PATH", String.to_charlist(dets_path)}
       ] ++ extra_env
 
@@ -122,20 +122,20 @@ defmodule Vitro.Bench.ReleaseRss do
     end
   end
 
-  defp run_tuned_prod_probe(root, release_bin, probe_path, studio_path, dets_path, tuned_flags) do
+  defp run_tuned_prod_probe(root, release_bin, probe_path, showcase_path, dets_path, tuned_flags) do
     extra_env = [
       {~c"ERL_FLAGS", String.to_charlist(tuned_flags)}
     ]
 
-    run_prod_probe(root, release_bin, probe_path, studio_path, dets_path, extra_env)
+    run_prod_probe(root, release_bin, probe_path, showcase_path, dets_path, extra_env)
   end
 
-  defp run_dev_probe(root, probe_path, studio_path, dets_path) do
+  defp run_dev_probe(root, probe_path, showcase_path, dets_path) do
     mix_exe = System.find_executable("mix") || raise "mix executable not found in PATH"
 
     env = [
       {~c"MIX_ENV", ~c"dev"},
-      {~c"VITRO_STUDIO_PATH", String.to_charlist(studio_path)},
+      {~c"VITRO_SHOWCASE_PATH", String.to_charlist(showcase_path)},
       {~c"VITRO_DETS_PATH", String.to_charlist(dets_path)}
     ]
 
@@ -318,7 +318,7 @@ defmodule Vitro.Bench.ReleaseRss do
     )
 
     IO.puts(
-      "| Mounted UI Nodes (`VitroStudioApp`) | #{dev.nodes} | #{prod.nodes} | #{tuned.nodes} | #{signed_int(tuned.nodes - dev.nodes)} | #{signed_int(tuned.nodes - prod.nodes)} |"
+      "| Mounted UI Nodes (`VitroShowcaseApp`) | #{dev.nodes} | #{prod.nodes} | #{tuned.nodes} | #{signed_int(tuned.nodes - dev.nodes)} | #{signed_int(tuned.nodes - prod.nodes)} |"
     )
 
     print_ms_row(
@@ -330,7 +330,7 @@ defmodule Vitro.Bench.ReleaseRss do
     )
 
     print_ms_row(
-      "In-VM App Mount (`Cache`+`Memory`+`Runtime`+`VitroStudioApp`)",
+      "In-VM App Mount (`Cache`+`Memory`+`Runtime`+`VitroShowcaseApp`)",
       dev.in_vm_ms,
       prod.in_vm_ms,
       tuned.in_vm_ms
@@ -425,11 +425,11 @@ defmodule Vitro.Bench.ReleaseRss do
     script = ~S"""
     {:ok, _} = Application.ensure_all_started(:vitro)
 
-    studio_path = System.fetch_env!("VITRO_STUDIO_PATH")
+    showcase_path = System.fetch_env!("VITRO_SHOWCASE_PATH")
     dets_path = System.fetch_env!("VITRO_DETS_PATH")
 
-    unless Code.ensure_loaded?(VitroStudioApp) do
-      Code.require_file(studio_path)
+    unless Code.ensure_loaded?(VitroShowcaseApp) do
+      Code.require_file(showcase_path)
     end
 
     t_vm0 = System.monotonic_time(:microsecond)
@@ -439,11 +439,11 @@ defmodule Vitro.Bench.ReleaseRss do
 
     {:ok, runtime} =
       Vitro.Runtime.start_link(
-        app: VitroStudioApp,
-        app_opts: [store_path: dets_path, auto_refresh: false],
+        app: VitroShowcaseApp,
+        app_opts: [store_path: dets_path, auto_refresh: false, viewport: {1120.0, 720.0}],
         driver: driver,
         text_cache: cache,
-        viewport: {960.0, 640.0},
+        viewport: {1120.0, 720.0},
         frame_interval_ms: 0
       )
 
@@ -465,7 +465,9 @@ defmodule Vitro.Bench.ReleaseRss do
       "VITRO_PROBE|rss_kb=#{rss_kb}|mem_total=#{mem[:total]}|mem_processes=#{mem[:processes]}|mem_binary=#{mem[:binary]}|mem_ets=#{mem[:ets]}|mem_code=#{mem[:code]}|procs=#{procs}|schedulers=#{schedulers}|dirty_cpu=#{dirty_cpu}|dirty_io=#{dirty_io}|ets=#{ets_tables}|nodes=#{nodes}|in_vm_ms=#{:erlang.float_to_binary(in_vm_ms, decimals: 2)}"
     )
 
-    store_pid = Vitro.Runtime.app_state(runtime).store
+    app_state = Vitro.Runtime.app_state(runtime)
+    store_pid = app_state.store
+    _ = Vitro.Telemetry.detach(app_state.telemetry_handler_id)
 
     for pid <- [runtime, store_pid, driver, cache], is_pid(pid), Process.alive?(pid) do
       try do

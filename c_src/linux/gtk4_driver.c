@@ -38,10 +38,24 @@ typedef struct vitro_gtk_node {
     /* Visual/CSS state */
     bool has_bg_color;
     vitro_rgba_t bg_color;
+    bool has_bg_gradient;
+    double gradient_angle;
+    vitro_rgba_t gradient_stops[8];
+    size_t gradient_stop_count;
+    char *vibrancy;
     bool has_border_color;
     vitro_rgba_t border_color;
     double border_width;
     double border_radius;
+    bool has_focus_ring_color;
+    vitro_rgba_t focus_ring_color;
+    bool has_shadow_opacity;
+    double shadow_opacity;
+    bool has_shadow_radius;
+    double shadow_radius;
+    bool has_shadow_offset_y;
+    double shadow_offset_y;
+    double animate_ms;
     bool has_text_color;
     vitro_rgba_t text_color;
 
@@ -49,13 +63,22 @@ typedef struct vitro_gtk_node {
     char *font_family;
     double font_size;
     uint8_t font_weight;
+    bool tabular_nums;
+    bool has_letter_spacing;
+    double letter_spacing;
+    bool text_ellipsis;
 
     /* TextInput state */
     bool is_secure;
     bool is_disabled;
     int max_length;
 
-    /* Image state */
+    /* Image / Symbol state */
+    GtkWidget *picture_widget;
+    GtkWidget *image_widget;
+    bool using_symbol;
+    bool has_symbol_color;
+    vitro_rgba_t symbol_color;
     vitro_image_fit_t fit_mode;
 
     /* ScrollView state */
@@ -220,6 +243,176 @@ static float read_f32_be(const uint8_t *p) {
     return val;
 }
 
+static bool parse_hex_rgba(const char *str, size_t len, vitro_rgba_t *out) {
+    if (str == NULL || out == NULL) {
+        return false;
+    }
+    while (len > 0 && (*str == ' ' || *str == '\t' || *str == '\n' || *str == '\r')) {
+        str++;
+        len--;
+    }
+    while (len > 0 &&
+           (str[len - 1] == ' ' || str[len - 1] == '\t' || str[len - 1] == '\n' ||
+            str[len - 1] == '\r')) {
+        len--;
+    }
+    if (len == 0 || str[0] != '#') {
+        return false;
+    }
+    str++;
+    len--;
+    if (len != 6 && len != 8) {
+        return false;
+    }
+    uint32_t val = 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = str[i];
+        uint32_t nib = 0;
+        if (c >= '0' && c <= '9') nib = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') nib = (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') nib = (uint32_t)(c - 'A' + 10);
+        else return false;
+        val = (val << 4) | nib;
+    }
+    if (len == 8) {
+        out->r = (uint8_t)((val >> 24) & 0xFFU);
+        out->g = (uint8_t)((val >> 16) & 0xFFU);
+        out->b = (uint8_t)((val >> 8) & 0xFFU);
+        out->a = (uint8_t)(val & 0xFFU);
+    } else {
+        out->r = (uint8_t)((val >> 16) & 0xFFU);
+        out->g = (uint8_t)((val >> 8) & 0xFFU);
+        out->b = (uint8_t)(val & 0xFFU);
+        out->a = 255U;
+    }
+    return true;
+}
+
+static bool parse_linear_gradient(
+    const char *spec,
+    double *out_angle,
+    vitro_rgba_t *out_stops,
+    size_t max_stops,
+    size_t *out_count
+) {
+    if (spec == NULL || strncmp(spec, "linear:", 7) != 0) {
+        return false;
+    }
+    const char *rest = spec + 7;
+    const char *colon = strchr(rest, ':');
+    if (colon == NULL || colon == rest) {
+        return false;
+    }
+    char angle_buf[64];
+    size_t angle_len = (size_t)(colon - rest);
+    if (angle_len >= sizeof(angle_buf)) {
+        return false;
+    }
+    memcpy(angle_buf, rest, angle_len);
+    angle_buf[angle_len] = '\0';
+
+    char *end_ptr = NULL;
+    double angle = strtod(angle_buf, &end_ptr);
+    if (end_ptr == angle_buf || !isfinite(angle)) {
+        return false;
+    }
+    while (*end_ptr == ' ' || *end_ptr == '\t') {
+        end_ptr++;
+    }
+    if (*end_ptr != '\0') {
+        return false;
+    }
+
+    const char *p = colon + 1;
+    size_t count = 0;
+    while (*p != '\0' && count < max_stops) {
+        const char *comma = strchr(p, ',');
+        size_t seg_len = (comma != NULL) ? (size_t)(comma - p) : strlen(p);
+        if (!parse_hex_rgba(p, seg_len, &out_stops[count])) {
+            return false;
+        }
+        count++;
+        if (comma == NULL) {
+            break;
+        }
+        p = comma + 1;
+    }
+    if (count < 2) {
+        return false;
+    }
+
+    *out_angle = angle;
+    *out_count = count;
+    return true;
+}
+
+static const char *map_sf_symbol_to_icon_name(const char *symbol) {
+    if (symbol == NULL) {
+        return NULL;
+    }
+    static const struct {
+        const char *sf;
+        const char *xdg;
+    } k_symbol_map[] = {
+        {"magnifyingglass", "system-search-symbolic"},
+        {"plus.circle.fill", "list-add-symbolic"},
+        {"plus.circle", "list-add-symbolic"},
+        {"plus", "list-add-symbolic"},
+        {"cpu", "computer-symbolic"},
+        {"checkmark.circle.fill", "emblem-ok-symbolic"},
+        {"checkmark.circle", "emblem-ok-symbolic"},
+        {"checkmark", "emblem-ok-symbolic"},
+        {"trash", "user-trash-symbolic"},
+        {"trash.fill", "user-trash-symbolic"},
+        {"gearshape", "emblem-system-symbolic"},
+        {"gearshape.fill", "emblem-system-symbolic"},
+        {"waveform.path.ecg", "utilities-system-monitor-symbolic"},
+        {"tablecells", "view-grid-symbolic"},
+        {"slider.horizontal.3", "preferences-other-symbolic"},
+        {"bolt.shield.fill", "security-high-symbolic"},
+        {"ladybug", "applications-debugging-symbolic"},
+        {"ladybug.fill", "applications-debugging-symbolic"},
+        {"xmark", "window-close-symbolic"},
+        {"xmark.circle.fill", "window-close-symbolic"},
+        {"chevron.right", "go-next-symbolic"},
+        {"chevron.left", "go-previous-symbolic"},
+        {"chevron.down", "go-down-symbolic"},
+        {"chevron.up", "go-up-symbolic"},
+        {"arrow.clockwise", "view-refresh-symbolic"},
+        {"folder", "folder-symbolic"},
+        {"folder.fill", "folder-symbolic"},
+        {"doc.text", "text-x-generic-symbolic"},
+        {"info.circle", "dialog-information-symbolic"},
+        {"exclamationmark.triangle.fill", "dialog-warning-symbolic"},
+    };
+    for (size_t i = 0; i < sizeof(k_symbol_map) / sizeof(k_symbol_map[0]); i++) {
+        if (strcmp(symbol, k_symbol_map[i].sf) == 0) {
+            return k_symbol_map[i].xdg;
+        }
+    }
+    return symbol;
+}
+
+static void update_label_pango_attrs(vitro_gtk_node_t *node) {
+    if (node == NULL || node->primitive != VITRO_PRIM_TEXT || node->widget == NULL) {
+        return;
+    }
+    if (!node->tabular_nums && !node->has_letter_spacing) {
+        gtk_label_set_attributes(GTK_LABEL(node->widget), NULL);
+        return;
+    }
+    PangoAttrList *attrs = pango_attr_list_new();
+    if (node->tabular_nums) {
+        pango_attr_list_insert(attrs, pango_attr_font_features_new("tnum=1"));
+    }
+    if (node->has_letter_spacing) {
+        int spacing = (int)llround(node->letter_spacing * PANGO_SCALE);
+        pango_attr_list_insert(attrs, pango_attr_letter_spacing_new(spacing));
+    }
+    gtk_label_set_attributes(GTK_LABEL(node->widget), attrs);
+    pango_attr_list_unref(attrs);
+}
+
 static void update_node_css(vitro_gtk_node_t *node) {
     if (node == NULL || node->widget == NULL) {
         return;
@@ -228,7 +421,45 @@ static void update_node_css(vitro_gtk_node_t *node) {
     GString *css = g_string_new(NULL);
     g_string_append_printf(css, ".%s {\n", node->css_class);
 
-    if (node->has_bg_color && node->primitive != VITRO_PRIM_CANVAS) {
+    bool has_vibrancy =
+        (node->vibrancy != NULL && node->vibrancy[0] != '\0' &&
+         strcmp(node->vibrancy, "none") != 0);
+
+    if (node->has_bg_gradient && node->primitive != VITRO_PRIM_CANVAS &&
+        node->gradient_stop_count >= 2) {
+        g_string_append_printf(
+            css, "  background-image: linear-gradient(%.2fdeg", node->gradient_angle
+        );
+        for (size_t i = 0; i < node->gradient_stop_count; i++) {
+            vitro_rgba_t s = node->gradient_stops[i];
+            g_string_append_printf(
+                css, ", rgba(%u, %u, %u, %.4f)", s.r, s.g, s.b, s.a / 255.0
+            );
+        }
+        g_string_append(css, ");\n");
+    }
+
+    if (has_vibrancy && node->primitive != VITRO_PRIM_CANVAS) {
+        if (node->has_bg_color) {
+            double alpha = node->bg_color.a / 255.0;
+            if (alpha > 0.86) {
+                alpha = 0.86;
+            }
+            g_string_append_printf(
+                css,
+                "  background-color: rgba(%u, %u, %u, %.4f);\n",
+                node->bg_color.r,
+                node->bg_color.g,
+                node->bg_color.b,
+                alpha
+            );
+        } else if (strcmp(node->vibrancy, "hud") == 0 ||
+                   strcmp(node->vibrancy, "popover") == 0) {
+            g_string_append(css, "  background-color: rgba(30, 32, 38, 0.84);\n");
+        } else {
+            g_string_append(css, "  background-color: rgba(244, 245, 248, 0.88);\n");
+        }
+    } else if (node->has_bg_color && node->primitive != VITRO_PRIM_CANVAS) {
         g_string_append_printf(
             css,
             "  background-color: rgba(%u, %u, %u, %.4f);\n",
@@ -256,6 +487,30 @@ static void update_node_css(vitro_gtk_node_t *node) {
         g_string_append_printf(css, "  border-radius: %.2fpx;\n", node->border_radius);
     }
 
+    if (node->has_shadow_opacity || node->has_shadow_radius || node->has_shadow_offset_y) {
+        double sop = node->has_shadow_opacity ? node->shadow_opacity : 0.12;
+        double sr = node->has_shadow_radius ? node->shadow_radius : 6.0;
+        double soy = node->has_shadow_offset_y ? node->shadow_offset_y : 2.0;
+        if (sop > 0.0) {
+            g_string_append_printf(
+                css,
+                "  box-shadow: 0px %.2fpx %.2fpx rgba(0, 0, 0, %.4f);\n",
+                soy,
+                sr,
+                sop
+            );
+        }
+    }
+
+    if (node->animate_ms > 0.0) {
+        g_string_append_printf(
+            css,
+            "  transition: background-color %.0fms ease-in-out, opacity %.0fms ease-in-out;\n",
+            node->animate_ms,
+            node->animate_ms
+        );
+    }
+
     if (node->has_text_color) {
         g_string_append_printf(
             css,
@@ -264,6 +519,15 @@ static void update_node_css(vitro_gtk_node_t *node) {
             node->text_color.g,
             node->text_color.b,
             node->text_color.a / 255.0
+        );
+    } else if (node->primitive == VITRO_PRIM_IMAGE && node->has_symbol_color) {
+        g_string_append_printf(
+            css,
+            "  color: rgba(%u, %u, %u, %.4f);\n",
+            node->symbol_color.r,
+            node->symbol_color.g,
+            node->symbol_color.b,
+            node->symbol_color.a / 255.0
         );
     }
 
@@ -276,9 +540,52 @@ static void update_node_css(vitro_gtk_node_t *node) {
             g_string_append_printf(css, "  font-size: %.2fpx;\n", node->font_size);
         }
         g_string_append_printf(css, "  font-weight: %d;\n", css_font_weight_num(node->font_weight));
+#if GTK_CHECK_VERSION(4, 6, 0)
+        if (node->tabular_nums) {
+            g_string_append(css, "  font-variant-numeric: tabular-nums;\n");
+        }
+        if (node->has_letter_spacing) {
+            g_string_append_printf(css, "  letter-spacing: %.2fpx;\n", node->letter_spacing);
+        }
+#endif
     }
 
     g_string_append(css, "}\n");
+
+    if (node->primitive == VITRO_PRIM_IMAGE && node->has_symbol_color) {
+        g_string_append_printf(
+            css,
+            ".%s image {\n  color: rgba(%u, %u, %u, %.4f);\n}\n",
+            node->css_class,
+            node->symbol_color.r,
+            node->symbol_color.g,
+            node->symbol_color.b,
+            node->symbol_color.a / 255.0
+        );
+    }
+
+    if (node->has_focus_ring_color) {
+        g_string_append_printf(
+            css,
+            ".%s:focus, .%s:focus-within {\n"
+            "  outline-color: rgba(%u, %u, %u, %.4f);\n"
+            "  outline-style: solid;\n"
+            "  outline-width: 2px;\n"
+            "  outline-offset: 1px;\n"
+            "  border-color: rgba(%u, %u, %u, %.4f);\n"
+            "}\n",
+            node->css_class,
+            node->css_class,
+            node->focus_ring_color.r,
+            node->focus_ring_color.g,
+            node->focus_ring_color.b,
+            node->focus_ring_color.a / 255.0,
+            node->focus_ring_color.r,
+            node->focus_ring_color.g,
+            node->focus_ring_color.b,
+            node->focus_ring_color.a / 255.0
+        );
+    }
 
     if (node->css_provider == NULL) {
         node->css_provider = gtk_css_provider_new();
@@ -595,77 +902,146 @@ static void on_canvas_draw(
         cairo_fill(cr);
     }
 
-    if (node->commands_data != NULL && node->commands_len >= 4) {
+    if (node->commands_data != NULL && node->commands_len > 0) {
         const uint8_t *bytes = node->commands_data;
         size_t len = node->commands_len;
+        /* Compact Big-Endian 2D canvas command stream:
+         * 0x01 fill_rect:         x(f32) y(f32) w(f32) h(f32) r g b a (20 bytes)
+         * 0x02 fill_rounded_rect: x(f32) y(f32) w(f32) h(f32) radius(f32) r g b a (24 bytes)
+         * 0x03 stroke_rect:       x(f32) y(f32) w(f32) h(f32) line_w(f32) r g b a (24 bytes)
+         * 0x04 fill_circle:       cx(f32) cy(f32) radius(f32) r g b a (16 bytes)
+         * 0x05 stroke_line:       x1(f32) y1(f32) x2(f32) y2(f32) line_w(f32) r g b a (24 bytes)
+         * 0x06 clear:             r g b a (4 bytes)
+         */
         size_t pos = 0;
 
         while (pos < len) {
             uint8_t cmd = bytes[pos++];
-            if (cmd == 0x01 && pos + 20 <= len) {
+            if (cmd == 0x01 && len - pos >= 20) {
                 float x = read_f32_be(bytes + pos);
                 float y = read_f32_be(bytes + pos + 4);
                 float w = read_f32_be(bytes + pos + 8);
                 float h = read_f32_be(bytes + pos + 12);
-                cairo_set_source_rgba(
-                    cr,
-                    bytes[pos + 16] / 255.0,
-                    bytes[pos + 17] / 255.0,
-                    bytes[pos + 18] / 255.0,
-                    bytes[pos + 19] / 255.0
-                );
-                cairo_rectangle(cr, x, y, w, h);
-                cairo_fill(cr);
+                if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h)) {
+                    cairo_set_source_rgba(
+                        cr,
+                        bytes[pos + 16] / 255.0,
+                        bytes[pos + 17] / 255.0,
+                        bytes[pos + 18] / 255.0,
+                        bytes[pos + 19] / 255.0
+                    );
+                    cairo_rectangle(cr, x, y, w, h);
+                    cairo_fill(cr);
+                }
                 pos += 20;
-            } else if (cmd == 0x02 && pos + 24 <= len) {
+            } else if (cmd == 0x02 && len - pos >= 24) {
+                float x = read_f32_be(bytes + pos);
+                float y = read_f32_be(bytes + pos + 4);
+                float w = read_f32_be(bytes + pos + 8);
+                float h = read_f32_be(bytes + pos + 12);
+                float radius = read_f32_be(bytes + pos + 16);
+                if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && isfinite(radius)) {
+                    double rx = (w < 0.0f) ? (double)x + (double)w : (double)x;
+                    double ry = (h < 0.0f) ? (double)y + (double)h : (double)y;
+                    double rw = fabs((double)w);
+                    double rh = fabs((double)h);
+                    double max_r = fmin(rw, rh) * 0.5;
+                    double rad = fmax(0.0, fmin((double)radius, max_r));
+                    cairo_set_source_rgba(
+                        cr,
+                        bytes[pos + 20] / 255.0,
+                        bytes[pos + 21] / 255.0,
+                        bytes[pos + 22] / 255.0,
+                        bytes[pos + 23] / 255.0
+                    );
+                    if (rad > 0.0) {
+                        cairo_new_sub_path(cr);
+                        cairo_arc(cr, rx + rw - rad, ry + rad, rad, -G_PI_2, 0.0);
+                        cairo_arc(cr, rx + rw - rad, ry + rh - rad, rad, 0.0, G_PI_2);
+                        cairo_arc(cr, rx + rad, ry + rh - rad, rad, G_PI_2, G_PI);
+                        cairo_arc(cr, rx + rad, ry + rad, rad, G_PI, 3.0 * G_PI_2);
+                        cairo_close_path(cr);
+                    } else {
+                        cairo_rectangle(cr, rx, ry, rw, rh);
+                    }
+                    cairo_fill(cr);
+                }
+                pos += 24;
+            } else if (cmd == 0x03 && len - pos >= 24) {
                 float x = read_f32_be(bytes + pos);
                 float y = read_f32_be(bytes + pos + 4);
                 float w = read_f32_be(bytes + pos + 8);
                 float h = read_f32_be(bytes + pos + 12);
                 float lw = read_f32_be(bytes + pos + 16);
-                cairo_set_source_rgba(
-                    cr,
-                    bytes[pos + 20] / 255.0,
-                    bytes[pos + 21] / 255.0,
-                    bytes[pos + 22] / 255.0,
-                    bytes[pos + 23] / 255.0
-                );
-                cairo_set_line_width(cr, lw);
-                cairo_rectangle(cr, x, y, w, h);
-                cairo_stroke(cr);
+                if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && isfinite(lw)) {
+                    cairo_set_source_rgba(
+                        cr,
+                        bytes[pos + 20] / 255.0,
+                        bytes[pos + 21] / 255.0,
+                        bytes[pos + 22] / 255.0,
+                        bytes[pos + 23] / 255.0
+                    );
+                    cairo_set_line_width(cr, fmax(0.0, (double)lw));
+                    cairo_rectangle(cr, x, y, w, h);
+                    cairo_stroke(cr);
+                }
                 pos += 24;
-            } else if (cmd == 0x03 && pos + 24 <= len) {
+            } else if (cmd == 0x04 && len - pos >= 16) {
+                float cx = read_f32_be(bytes + pos);
+                float cy = read_f32_be(bytes + pos + 4);
+                float r = read_f32_be(bytes + pos + 8);
+                if (isfinite(cx) && isfinite(cy) && isfinite(r) && r >= 0.0f) {
+                    cairo_set_source_rgba(
+                        cr,
+                        bytes[pos + 12] / 255.0,
+                        bytes[pos + 13] / 255.0,
+                        bytes[pos + 14] / 255.0,
+                        bytes[pos + 15] / 255.0
+                    );
+                    cairo_new_sub_path(cr);
+                    cairo_arc(cr, cx, cy, r, 0.0, 2.0 * G_PI);
+                    cairo_close_path(cr);
+                    cairo_fill(cr);
+                }
+                pos += 16;
+            } else if (cmd == 0x05 && len - pos >= 24) {
                 float x1 = read_f32_be(bytes + pos);
                 float y1 = read_f32_be(bytes + pos + 4);
                 float x2 = read_f32_be(bytes + pos + 8);
                 float y2 = read_f32_be(bytes + pos + 12);
                 float lw = read_f32_be(bytes + pos + 16);
-                cairo_set_source_rgba(
-                    cr,
-                    bytes[pos + 20] / 255.0,
-                    bytes[pos + 21] / 255.0,
-                    bytes[pos + 22] / 255.0,
-                    bytes[pos + 23] / 255.0
-                );
-                cairo_set_line_width(cr, lw);
-                cairo_move_to(cr, x1, y1);
-                cairo_line_to(cr, x2, y2);
-                cairo_stroke(cr);
+                if (isfinite(x1) && isfinite(y1) && isfinite(x2) && isfinite(y2) && isfinite(lw)) {
+                    cairo_set_source_rgba(
+                        cr,
+                        bytes[pos + 20] / 255.0,
+                        bytes[pos + 21] / 255.0,
+                        bytes[pos + 22] / 255.0,
+                        bytes[pos + 23] / 255.0
+                    );
+                    cairo_set_line_width(cr, fmax(0.0, (double)lw));
+                    cairo_move_to(cr, x1, y1);
+                    cairo_line_to(cr, x2, y2);
+                    cairo_stroke(cr);
+                }
                 pos += 24;
-            } else if (cmd == 0x04 && pos + 16 <= len) {
-                float cx = read_f32_be(bytes + pos);
-                float cy = read_f32_be(bytes + pos + 4);
-                float r = read_f32_be(bytes + pos + 8);
-                cairo_set_source_rgba(
-                    cr,
-                    bytes[pos + 12] / 255.0,
-                    bytes[pos + 13] / 255.0,
-                    bytes[pos + 14] / 255.0,
-                    bytes[pos + 15] / 255.0
-                );
-                cairo_arc(cr, cx, cy, r, 0.0, 2.0 * G_PI);
-                cairo_fill(cr);
-                pos += 16;
+            } else if (cmd == 0x06 && len - pos >= 4) {
+                uint8_t r = bytes[pos];
+                uint8_t g = bytes[pos + 1];
+                uint8_t b = bytes[pos + 2];
+                uint8_t a = bytes[pos + 3];
+                if (a < 255) {
+                    cairo_save(cr);
+                    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+                    cairo_rectangle(cr, 0.0, 0.0, (double)width, (double)height);
+                    cairo_fill(cr);
+                    cairo_restore(cr);
+                }
+                if (a > 0) {
+                    cairo_set_source_rgba(cr, r / 255.0, g / 255.0, b / 255.0, a / 255.0);
+                    cairo_rectangle(cr, 0.0, 0.0, (double)width, (double)height);
+                    cairo_fill(cr);
+                }
+                pos += 4;
             } else {
                 break;
             }
@@ -709,6 +1085,7 @@ static void free_node(gpointer data) {
     if (node->css_provider != NULL) {
         g_object_unref(node->css_provider);
     }
+    free(node->vibrancy);
     free(node->font_family);
     free(node->commands_data);
     free(node);
@@ -793,10 +1170,24 @@ static void handle_create_node(
             break;
         }
         case VITRO_PRIM_IMAGE: {
+            GtkWidget *stack = gtk_stack_new();
             GtkWidget *pic = gtk_picture_new();
             gtk_picture_set_can_shrink(GTK_PICTURE(pic), TRUE);
-            attach_pointer_and_key_controllers(node, pic);
-            node->widget = pic;
+            gtk_widget_set_hexpand(pic, TRUE);
+            gtk_widget_set_vexpand(pic, TRUE);
+
+            GtkWidget *img = gtk_image_new();
+            gtk_widget_set_hexpand(img, TRUE);
+            gtk_widget_set_vexpand(img, TRUE);
+
+            gtk_stack_add_child(GTK_STACK(stack), pic);
+            gtk_stack_add_child(GTK_STACK(stack), img);
+            gtk_stack_set_visible_child(GTK_STACK(stack), pic);
+
+            attach_pointer_and_key_controllers(node, stack);
+            node->widget = stack;
+            node->picture_widget = pic;
+            node->image_widget = img;
             break;
         }
         case VITRO_PRIM_SCROLL_VIEW: {
@@ -853,6 +1244,128 @@ static void update_scrolled_window_policy(vitro_gtk_node_t *node) {
     gtk_scrolled_window_set_policy(sw, h, v);
 }
 
+static void apply_common_gtk_prop(vitro_gtk_node_t *node, const vitro_prop_t *p, bool *css_dirty) {
+    if (key_equals(p, "animate_ms")) {
+        double ms = number_from_val(&p->value, 0.0);
+        node->animate_ms = (ms >= 0.0) ? ms : 0.0;
+        *css_dirty = true;
+    } else if (key_equals(p, "opacity")) {
+        double op = number_from_val(&p->value, 1.0);
+        if (op < 0.0) op = 0.0;
+        if (op > 1.0) op = 1.0;
+        gtk_widget_set_opacity(node->widget, op);
+    } else if (key_equals(p, "visible")) {
+        bool vis = bool_from_val(&p->value, true);
+        node->visible = vis;
+        gtk_widget_set_visible(node->widget, vis ? TRUE : FALSE);
+    } else if (key_equals(p, "clip")) {
+        bool clip = bool_from_val(&p->value, false);
+        gtk_widget_set_overflow(node->widget, clip ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
+    } else if (key_equals(p, "background_color")) {
+        if (p->value.type == VITRO_VAL_RGBA) {
+            node->has_bg_color = true;
+            node->bg_color = p->value.as.rgba_val;
+        } else {
+            node->has_bg_color = false;
+        }
+        *css_dirty = true;
+        if (node->primitive == VITRO_PRIM_CANVAS) {
+            gtk_widget_queue_draw(node->widget);
+        }
+    } else if (key_equals(p, "vibrancy")) {
+        free(node->vibrancy);
+        node->vibrancy = dup_string_from_val(&p->value);
+        *css_dirty = true;
+    } else if (key_equals(p, "background_gradient")) {
+        char *spec = dup_string_from_val(&p->value);
+        if (spec != NULL &&
+            parse_linear_gradient(
+                spec,
+                &node->gradient_angle,
+                node->gradient_stops,
+                sizeof(node->gradient_stops) / sizeof(node->gradient_stops[0]),
+                &node->gradient_stop_count
+            )) {
+            node->has_bg_gradient = true;
+        } else {
+            node->has_bg_gradient = false;
+            node->gradient_stop_count = 0;
+        }
+        free(spec);
+        *css_dirty = true;
+    } else if (key_equals(p, "border_color")) {
+        if (p->value.type == VITRO_VAL_RGBA) {
+            node->has_border_color = true;
+            node->border_color = p->value.as.rgba_val;
+        } else {
+            node->has_border_color = false;
+        }
+        *css_dirty = true;
+    } else if (key_equals(p, "border_width")) {
+        double bw = number_from_val(&p->value, 0.0);
+        node->border_width = (bw >= 0.0) ? bw : 0.0;
+        *css_dirty = true;
+    } else if (key_equals(p, "border_radius")) {
+        double br = number_from_val(&p->value, 0.0);
+        node->border_radius = (br >= 0.0) ? br : 0.0;
+        *css_dirty = true;
+    } else if (key_equals(p, "focus_ring_color")) {
+        if (p->value.type == VITRO_VAL_RGBA) {
+            node->has_focus_ring_color = true;
+            node->focus_ring_color = p->value.as.rgba_val;
+        } else {
+            node->has_focus_ring_color = false;
+        }
+        *css_dirty = true;
+    } else if (key_equals(p, "shadow_opacity")) {
+        if (p->value.type == VITRO_VAL_NIL) {
+            node->has_shadow_opacity = false;
+        } else {
+            double sop = number_from_val(&p->value, 0.0);
+            if (sop < 0.0) sop = 0.0;
+            if (sop > 1.0) sop = 1.0;
+            node->has_shadow_opacity = true;
+            node->shadow_opacity = sop;
+        }
+        *css_dirty = true;
+    } else if (key_equals(p, "shadow_radius")) {
+        if (p->value.type == VITRO_VAL_NIL) {
+            node->has_shadow_radius = false;
+        } else {
+            double sr = number_from_val(&p->value, 6.0);
+            node->has_shadow_radius = true;
+            node->shadow_radius = (sr >= 0.0) ? sr : 0.0;
+        }
+        *css_dirty = true;
+    } else if (key_equals(p, "shadow_offset_y")) {
+        if (p->value.type == VITRO_VAL_NIL) {
+            node->has_shadow_offset_y = false;
+        } else {
+            node->has_shadow_offset_y = true;
+            node->shadow_offset_y = number_from_val(&p->value, 2.0);
+        }
+        *css_dirty = true;
+    } else if (key_equals(p, "a11y_label")) {
+        char *lbl = dup_string_from_val(&p->value);
+        gtk_accessible_update_property(
+            GTK_ACCESSIBLE(node->widget),
+            GTK_ACCESSIBLE_PROPERTY_LABEL,
+            lbl ? lbl : "",
+            -1
+        );
+        free(lbl);
+    } else if (key_equals(p, "a11y_role")) {
+        char *role = dup_string_from_val(&p->value);
+        gtk_accessible_update_property(
+            GTK_ACCESSIBLE(node->widget),
+            GTK_ACCESSIBLE_PROPERTY_ROLE_DESCRIPTION,
+            role ? role : "",
+            -1
+        );
+        free(role);
+    }
+}
+
 static void handle_update_props(
     vitro_gtk4_driver_t *driver,
     uint32_t node_id,
@@ -867,6 +1380,7 @@ static void handle_update_props(
     }
 
     bool css_dirty = false;
+    bool pango_dirty = false;
     bool scroll_dirty = false;
 
     for (uint16_t i = 0; i < count; i++) {
@@ -889,58 +1403,13 @@ static void handle_update_props(
                 } else {
                     gtk_widget_set_visible(node->widget, FALSE);
                 }
-            } else if (key_equals(p, "background_color")) {
-                if (p->value.type == VITRO_VAL_RGBA) {
-                    node->has_bg_color = true;
-                    node->bg_color = p->value.as.rgba_val;
-                } else {
-                    node->has_bg_color = false;
-                }
-                css_dirty = true;
+            } else {
+                apply_common_gtk_prop(node, p, &css_dirty);
             }
             continue;
         }
 
-        if (key_equals(p, "opacity")) {
-            double op = number_from_val(&p->value, 1.0);
-            if (op < 0.0) op = 0.0;
-            if (op > 1.0) op = 1.0;
-            gtk_widget_set_opacity(node->widget, op);
-        } else if (key_equals(p, "visible")) {
-            bool vis = bool_from_val(&p->value, true);
-            node->visible = vis;
-            gtk_widget_set_visible(node->widget, vis ? TRUE : FALSE);
-        } else if (key_equals(p, "clip")) {
-            bool clip = bool_from_val(&p->value, false);
-            gtk_widget_set_overflow(node->widget, clip ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
-        } else if (key_equals(p, "background_color")) {
-            if (p->value.type == VITRO_VAL_RGBA) {
-                node->has_bg_color = true;
-                node->bg_color = p->value.as.rgba_val;
-            } else {
-                node->has_bg_color = false;
-            }
-            css_dirty = true;
-            if (node->primitive == VITRO_PRIM_CANVAS) {
-                gtk_widget_queue_draw(node->widget);
-            }
-        } else if (key_equals(p, "border_color")) {
-            if (p->value.type == VITRO_VAL_RGBA) {
-                node->has_border_color = true;
-                node->border_color = p->value.as.rgba_val;
-            } else {
-                node->has_border_color = false;
-            }
-            css_dirty = true;
-        } else if (key_equals(p, "border_width")) {
-            double bw = number_from_val(&p->value, 0.0);
-            node->border_width = (bw >= 0.0) ? bw : 0.0;
-            css_dirty = true;
-        } else if (key_equals(p, "border_radius")) {
-            double br = number_from_val(&p->value, 0.0);
-            node->border_radius = (br >= 0.0) ? br : 0.0;
-            css_dirty = true;
-        }
+        apply_common_gtk_prop(node, p, &css_dirty);
 
         switch (node->primitive) {
             case VITRO_PRIM_TEXT: {
@@ -958,6 +1427,30 @@ static void handle_update_props(
                 } else if (key_equals(p, "font_weight")) {
                     node->font_weight = parse_font_weight(&p->value);
                     css_dirty = true;
+                } else if (key_equals(p, "tabular_nums")) {
+                    node->tabular_nums = bool_from_val(&p->value, false);
+                    css_dirty = true;
+                    pango_dirty = true;
+                } else if (key_equals(p, "letter_spacing")) {
+                    if (p->value.type == VITRO_VAL_NIL) {
+                        node->has_letter_spacing = false;
+                        node->letter_spacing = 0.0;
+                    } else {
+                        node->has_letter_spacing = true;
+                        node->letter_spacing = number_from_val(&p->value, 0.0);
+                    }
+                    css_dirty = true;
+                    pango_dirty = true;
+                } else if (key_equals(p, "text_overflow")) {
+                    char *ov = dup_string_from_val(&p->value);
+                    if (ov != NULL && strcmp(ov, "ellipsis") == 0) {
+                        node->text_ellipsis = true;
+                        gtk_label_set_ellipsize(GTK_LABEL(node->widget), PANGO_ELLIPSIZE_END);
+                    } else {
+                        node->text_ellipsis = false;
+                        gtk_label_set_ellipsize(GTK_LABEL(node->widget), PANGO_ELLIPSIZE_NONE);
+                    }
+                    free(ov);
                 } else if (key_equals(p, "color")) {
                     if (p->value.type == VITRO_VAL_RGBA) {
                         node->has_text_color = true;
@@ -1016,6 +1509,18 @@ static void handle_update_props(
                 } else if (key_equals(p, "font_size")) {
                     node->font_size = number_from_val(&p->value, 14.0);
                     css_dirty = true;
+                } else if (key_equals(p, "tabular_nums")) {
+                    node->tabular_nums = bool_from_val(&p->value, false);
+                    css_dirty = true;
+                } else if (key_equals(p, "letter_spacing")) {
+                    if (p->value.type == VITRO_VAL_NIL) {
+                        node->has_letter_spacing = false;
+                        node->letter_spacing = 0.0;
+                    } else {
+                        node->has_letter_spacing = true;
+                        node->letter_spacing = number_from_val(&p->value, 0.0);
+                    }
+                    css_dirty = true;
                 } else if (key_equals(p, "color")) {
                     if (p->value.type == VITRO_VAL_RGBA) {
                         node->has_text_color = true;
@@ -1044,38 +1549,64 @@ static void handle_update_props(
             case VITRO_PRIM_IMAGE: {
                 if (key_equals(p, "source")) {
                     char *src = dup_string_from_val(&p->value);
+                    GtkPicture *pic = GTK_PICTURE(node->picture_widget);
                     if (src == NULL || src[0] == '\0') {
-                        gtk_picture_set_paintable(GTK_PICTURE(node->widget), NULL);
+                        gtk_picture_set_paintable(pic, NULL);
                     } else if (strncmp(src, "file://", 7) == 0) {
                         gchar *path = g_filename_from_uri(src, NULL, NULL);
                         if (path != NULL) {
-                            gtk_picture_set_filename(GTK_PICTURE(node->widget), path);
+                            gtk_picture_set_filename(pic, path);
                             g_free(path);
                         } else {
-                            gtk_picture_set_filename(GTK_PICTURE(node->widget), src + 7);
+                            gtk_picture_set_filename(pic, src + 7);
                         }
                     } else {
-                        gtk_picture_set_filename(GTK_PICTURE(node->widget), src);
+                        gtk_picture_set_filename(pic, src);
+                    }
+                    if (src != NULL && src[0] != '\0') {
+                        node->using_symbol = false;
+                        gtk_stack_set_visible_child(GTK_STACK(node->widget), node->picture_widget);
                     }
                     free(src);
+                } else if (key_equals(p, "symbol")) {
+                    char *sym = dup_string_from_val(&p->value);
+                    if (sym != NULL && sym[0] != '\0') {
+                        const char *icon_name = map_sf_symbol_to_icon_name(sym);
+                        gtk_image_set_from_icon_name(GTK_IMAGE(node->image_widget), icon_name);
+                        node->using_symbol = true;
+                        gtk_stack_set_visible_child(GTK_STACK(node->widget), node->image_widget);
+                    } else {
+                        gtk_image_clear(GTK_IMAGE(node->image_widget));
+                        node->using_symbol = false;
+                        gtk_stack_set_visible_child(GTK_STACK(node->widget), node->picture_widget);
+                    }
+                    free(sym);
+                } else if (key_equals(p, "symbol_color")) {
+                    if (p->value.type == VITRO_VAL_RGBA) {
+                        node->has_symbol_color = true;
+                        node->symbol_color = p->value.as.rgba_val;
+                    } else {
+                        node->has_symbol_color = false;
+                    }
+                    css_dirty = true;
                 } else if (key_equals(p, "fit")) {
                     char *f = dup_string_from_val(&p->value);
                     if (f != NULL) {
 #if GTK_CHECK_VERSION(4, 8, 0)
                         if (strcmp(f, "cover") == 0) {
-                            gtk_picture_set_content_fit(GTK_PICTURE(node->widget), GTK_CONTENT_FIT_COVER);
+                            gtk_picture_set_content_fit(GTK_PICTURE(node->picture_widget), GTK_CONTENT_FIT_COVER);
                         } else if (strcmp(f, "fill") == 0) {
-                            gtk_picture_set_content_fit(GTK_PICTURE(node->widget), GTK_CONTENT_FIT_FILL);
+                            gtk_picture_set_content_fit(GTK_PICTURE(node->picture_widget), GTK_CONTENT_FIT_FILL);
                         } else if (strcmp(f, "none") == 0) {
-                            gtk_picture_set_content_fit(GTK_PICTURE(node->widget), GTK_CONTENT_FIT_SCALE_DOWN);
+                            gtk_picture_set_content_fit(GTK_PICTURE(node->picture_widget), GTK_CONTENT_FIT_SCALE_DOWN);
                         } else {
-                            gtk_picture_set_content_fit(GTK_PICTURE(node->widget), GTK_CONTENT_FIT_CONTAIN);
+                            gtk_picture_set_content_fit(GTK_PICTURE(node->picture_widget), GTK_CONTENT_FIT_CONTAIN);
                         }
 #else
                         if (strcmp(f, "fill") == 0) {
-                            gtk_picture_set_keep_aspect_ratio(GTK_PICTURE(node->widget), FALSE);
+                            gtk_picture_set_keep_aspect_ratio(GTK_PICTURE(node->picture_widget), FALSE);
                         } else {
-                            gtk_picture_set_keep_aspect_ratio(GTK_PICTURE(node->widget), TRUE);
+                            gtk_picture_set_keep_aspect_ratio(GTK_PICTURE(node->picture_widget), TRUE);
                         }
 #endif
                         free(f);
@@ -1151,6 +1682,10 @@ static void handle_update_props(
         }
     }
 
+    if (pango_dirty) {
+        update_label_pango_attrs(node);
+    }
+
     if (css_dirty) {
         update_node_css(node);
     }
@@ -1208,6 +1743,10 @@ static void handle_set_frame(
     double dy = isfinite(y) ? (double)y : 0.0;
 
     gtk_widget_set_size_request(node->widget, iw, ih);
+    if (node->primitive == VITRO_PRIM_IMAGE && node->image_widget != NULL) {
+        int icon_px = (iw > 0 && ih > 0) ? (iw < ih ? iw : ih) : 16;
+        gtk_image_set_pixel_size(GTK_IMAGE(node->image_widget), icon_px);
+    }
     GtkWidget *parent = gtk_widget_get_parent(node->widget);
     if (parent != NULL && GTK_IS_FIXED(parent)) {
         gtk_fixed_move(GTK_FIXED(parent), node->widget, dx, dy);

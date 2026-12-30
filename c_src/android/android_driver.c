@@ -22,6 +22,66 @@ typedef struct vitro_android_op_ctx {
     JNIEnv *env;
 } vitro_android_op_ctx_t;
 
+typedef struct vitro_android_ext_methods {
+    vitro_android_driver_t *driver;
+    bool initialized;
+    jmethodID on_update_prop_bytes;
+    jmethodID on_canvas_fill_rect;
+    jmethodID on_canvas_fill_rounded_rect;
+    jmethodID on_canvas_stroke_rect;
+    jmethodID on_canvas_fill_circle;
+    jmethodID on_canvas_stroke_line;
+    jmethodID on_canvas_clear;
+} vitro_android_ext_methods_t;
+
+static vitro_android_ext_methods_t g_ext_methods = {0};
+
+static jmethodID vitro_find_optional_method(
+    JNIEnv *env,
+    jclass cls,
+    const char *name,
+    const char *sig
+) {
+    jmethodID mid = (*env)->GetMethodID(env, cls, name, sig);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    return mid;
+}
+
+static void vitro_ensure_ext_methods(vitro_android_driver_t *driver, JNIEnv *env) {
+    if (driver == NULL || env == NULL || driver->host_bridge == NULL) {
+        return;
+    }
+    if (g_ext_methods.initialized && g_ext_methods.driver == driver) {
+        return;
+    }
+    memset(&g_ext_methods, 0, sizeof(g_ext_methods));
+    g_ext_methods.driver = driver;
+    g_ext_methods.initialized = true;
+
+    jclass cls = (*env)->GetObjectClass(env, driver->host_bridge);
+    if (cls == NULL) {
+        return;
+    }
+    g_ext_methods.on_update_prop_bytes =
+        vitro_find_optional_method(env, cls, "onUpdatePropBytes", "(ILjava/lang/String;[B)V");
+    g_ext_methods.on_canvas_fill_rect =
+        vitro_find_optional_method(env, cls, "onCanvasFillRect", "(IFFFFIIII)V");
+    g_ext_methods.on_canvas_fill_rounded_rect =
+        vitro_find_optional_method(env, cls, "onCanvasFillRoundedRect", "(IFFFFFIIII)V");
+    g_ext_methods.on_canvas_stroke_rect =
+        vitro_find_optional_method(env, cls, "onCanvasStrokeRect", "(IFFFFFIIII)V");
+    g_ext_methods.on_canvas_fill_circle =
+        vitro_find_optional_method(env, cls, "onCanvasFillCircle", "(IFFFIIII)V");
+    g_ext_methods.on_canvas_stroke_line =
+        vitro_find_optional_method(env, cls, "onCanvasStrokeLine", "(IFFFFFIIII)V");
+    g_ext_methods.on_canvas_clear =
+        vitro_find_optional_method(env, cls, "onCanvasClear", "(IIIII)V");
+    (*env)->DeleteLocalRef(env, cls);
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
     g_vitro_jvm = vm;
@@ -75,17 +135,421 @@ static jstring vitro_new_jstring(JNIEnv *env, const char *data, size_t len) {
     return js;
 }
 
+static bool vitro_key_equals(const vitro_prop_t *prop, const char *lit) {
+    size_t len = strlen(lit);
+    return (prop->key_len == len && prop->key != NULL && memcmp(prop->key, lit, len) == 0);
+}
+
+static uint32_t vitro_read_u32_be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static float vitro_read_f32_be(const uint8_t *p) {
+    uint32_t bits = vitro_read_u32_be(p);
+    float val = 0.0f;
+    memcpy(&val, &bits, sizeof(val));
+    return val;
+}
+
+static bool vitro_parse_hex_rgba_seg(const char *str, size_t len) {
+    while (len > 0 && (*str == ' ' || *str == '\t')) {
+        str++;
+        len--;
+    }
+    while (len > 0 && (str[len - 1] == ' ' || str[len - 1] == '\t')) {
+        len--;
+    }
+    if (len == 0 || str[0] != '#') {
+        return false;
+    }
+    str++;
+    len--;
+    if (len != 6 && len != 8) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = str[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool vitro_validate_linear_gradient(const char *data, size_t len) {
+    if (data == NULL || len < 8 || strncmp(data, "linear:", 7) != 0) {
+        return false;
+    }
+    char *tmp = (char *)malloc(len + 1);
+    if (tmp == NULL) {
+        return false;
+    }
+    memcpy(tmp, data, len);
+    tmp[len] = '\0';
+
+    const char *rest = tmp + 7;
+    const char *colon = strchr(rest, ':');
+    bool valid = false;
+    if (colon != NULL && colon > rest) {
+        char *end_ptr = NULL;
+        double angle = strtod(rest, &end_ptr);
+        if (end_ptr == colon && isfinite(angle)) {
+            const char *p = colon + 1;
+            size_t count = 0;
+            valid = true;
+            while (*p != '\0') {
+                const char *comma = strchr(p, ',');
+                size_t seg_len = (comma != NULL) ? (size_t)(comma - p) : strlen(p);
+                if (!vitro_parse_hex_rgba_seg(p, seg_len)) {
+                    valid = false;
+                    break;
+                }
+                count++;
+                if (comma == NULL) {
+                    break;
+                }
+                p = comma + 1;
+            }
+            if (count < 2) {
+                valid = false;
+            }
+        }
+    }
+    free(tmp);
+    return valid;
+}
+
+static const char *vitro_map_sf_symbol_android(const char *sym, size_t len) {
+    if (sym == NULL || len == 0) {
+        return "";
+    }
+    static const struct {
+        const char *sf;
+        const char *android_name;
+    } k_map[] = {
+        {"magnifyingglass", "search"},
+        {"plus.circle.fill", "add_circle"},
+        {"plus.circle", "add_circle_outline"},
+        {"plus", "add"},
+        {"cpu", "memory"},
+        {"checkmark.circle.fill", "check_circle"},
+        {"checkmark.circle", "check_circle_outline"},
+        {"checkmark", "check"},
+        {"trash", "delete"},
+        {"trash.fill", "delete"},
+        {"gearshape", "settings"},
+        {"gearshape.fill", "settings"},
+        {"waveform.path.ecg", "monitor_heart"},
+        {"tablecells", "grid_on"},
+        {"slider.horizontal.3", "tune"},
+        {"bolt.shield.fill", "security"},
+        {"ladybug", "bug_report"},
+        {"ladybug.fill", "bug_report"},
+        {"xmark", "close"},
+        {"xmark.circle.fill", "cancel"},
+        {"chevron.right", "chevron_right"},
+        {"chevron.left", "chevron_left"},
+        {"chevron.down", "expand_more"},
+        {"chevron.up", "expand_less"},
+        {"arrow.clockwise", "refresh"},
+        {"folder", "folder"},
+        {"folder.fill", "folder"},
+        {"doc.text", "description"},
+        {"info.circle", "info"},
+        {"exclamationmark.triangle.fill", "warning"},
+    };
+    for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
+        if (strlen(k_map[i].sf) == len && memcmp(sym, k_map[i].sf, len) == 0) {
+            return k_map[i].android_name;
+        }
+    }
+    return NULL;
+}
+
+static void vitro_forward_prop_str(
+    vitro_android_driver_t *driver,
+    JNIEnv *env,
+    uint32_t node_id,
+    const char *key,
+    const char *val_data,
+    size_t val_len
+) {
+    if (driver->on_update_prop_string == NULL) {
+        return;
+    }
+    jstring jkey = (*env)->NewStringUTF(env, key);
+    jstring jval = vitro_new_jstring(env, val_data, val_len);
+    (*env)->CallVoidMethod(
+        env, driver->host_bridge, driver->on_update_prop_string,
+        (jint)node_id, jkey, jval
+    );
+    (*env)->DeleteLocalRef(env, jval);
+    (*env)->DeleteLocalRef(env, jkey);
+}
+
+static void vitro_forward_canvas_commands(
+    vitro_android_driver_t *driver,
+    JNIEnv *env,
+    uint32_t node_id,
+    jstring jkey,
+    const uint8_t *bytes,
+    size_t len
+) {
+    vitro_ensure_ext_methods(driver, env);
+
+    /* Forward exact raw binary byte[] across JNI when supported by VitroHostBridge. */
+    if (g_ext_methods.on_update_prop_bytes != NULL) {
+        jsize jlen = (len <= (size_t)INT32_MAX) ? (jsize)len : 0;
+        jbyteArray jarr = (*env)->NewByteArray(env, jlen);
+        if (jarr != NULL) {
+            if (jlen > 0 && bytes != NULL) {
+                (*env)->SetByteArrayRegion(env, jarr, 0, jlen, (const jbyte *)bytes);
+            }
+            (*env)->CallVoidMethod(
+                env, driver->host_bridge, g_ext_methods.on_update_prop_bytes,
+                (jint)node_id, jkey, jarr
+            );
+            (*env)->DeleteLocalRef(env, jarr);
+        }
+    }
+
+    if (bytes == NULL || len == 0) {
+        return;
+    }
+
+    /* Decode and validate Big-Endian 2D Canvas opcodes 0x01..0x06 with strict bounds checks. */
+    size_t pos = 0;
+    while (pos < len) {
+        uint8_t cmd = bytes[pos++];
+        if (cmd == 0x01 && len - pos >= 20) {
+            float x = vitro_read_f32_be(bytes + pos);
+            float y = vitro_read_f32_be(bytes + pos + 4);
+            float w = vitro_read_f32_be(bytes + pos + 8);
+            float h = vitro_read_f32_be(bytes + pos + 12);
+            if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) &&
+                g_ext_methods.on_canvas_fill_rect != NULL) {
+                (*env)->CallVoidMethod(
+                    env, driver->host_bridge, g_ext_methods.on_canvas_fill_rect,
+                    (jint)node_id, (jfloat)x, (jfloat)y, (jfloat)w, (jfloat)h,
+                    (jint)bytes[pos + 16], (jint)bytes[pos + 17],
+                    (jint)bytes[pos + 18], (jint)bytes[pos + 19]
+                );
+            }
+            pos += 20;
+        } else if (cmd == 0x02 && len - pos >= 24) {
+            float x = vitro_read_f32_be(bytes + pos);
+            float y = vitro_read_f32_be(bytes + pos + 4);
+            float w = vitro_read_f32_be(bytes + pos + 8);
+            float h = vitro_read_f32_be(bytes + pos + 12);
+            float radius = vitro_read_f32_be(bytes + pos + 16);
+            if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && isfinite(radius) &&
+                g_ext_methods.on_canvas_fill_rounded_rect != NULL) {
+                (*env)->CallVoidMethod(
+                    env, driver->host_bridge, g_ext_methods.on_canvas_fill_rounded_rect,
+                    (jint)node_id, (jfloat)x, (jfloat)y, (jfloat)w, (jfloat)h, (jfloat)radius,
+                    (jint)bytes[pos + 20], (jint)bytes[pos + 21],
+                    (jint)bytes[pos + 22], (jint)bytes[pos + 23]
+                );
+            }
+            pos += 24;
+        } else if (cmd == 0x03 && len - pos >= 24) {
+            float x = vitro_read_f32_be(bytes + pos);
+            float y = vitro_read_f32_be(bytes + pos + 4);
+            float w = vitro_read_f32_be(bytes + pos + 8);
+            float h = vitro_read_f32_be(bytes + pos + 12);
+            float lw = vitro_read_f32_be(bytes + pos + 16);
+            if (isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && isfinite(lw) &&
+                g_ext_methods.on_canvas_stroke_rect != NULL) {
+                (*env)->CallVoidMethod(
+                    env, driver->host_bridge, g_ext_methods.on_canvas_stroke_rect,
+                    (jint)node_id, (jfloat)x, (jfloat)y, (jfloat)w, (jfloat)h, (jfloat)lw,
+                    (jint)bytes[pos + 20], (jint)bytes[pos + 21],
+                    (jint)bytes[pos + 22], (jint)bytes[pos + 23]
+                );
+            }
+            pos += 24;
+        } else if (cmd == 0x04 && len - pos >= 16) {
+            float cx = vitro_read_f32_be(bytes + pos);
+            float cy = vitro_read_f32_be(bytes + pos + 4);
+            float r = vitro_read_f32_be(bytes + pos + 8);
+            if (isfinite(cx) && isfinite(cy) && isfinite(r) && r >= 0.0f &&
+                g_ext_methods.on_canvas_fill_circle != NULL) {
+                (*env)->CallVoidMethod(
+                    env, driver->host_bridge, g_ext_methods.on_canvas_fill_circle,
+                    (jint)node_id, (jfloat)cx, (jfloat)cy, (jfloat)r,
+                    (jint)bytes[pos + 12], (jint)bytes[pos + 13],
+                    (jint)bytes[pos + 14], (jint)bytes[pos + 15]
+                );
+            }
+            pos += 16;
+        } else if (cmd == 0x05 && len - pos >= 24) {
+            float x1 = vitro_read_f32_be(bytes + pos);
+            float y1 = vitro_read_f32_be(bytes + pos + 4);
+            float x2 = vitro_read_f32_be(bytes + pos + 8);
+            float y2 = vitro_read_f32_be(bytes + pos + 12);
+            float lw = vitro_read_f32_be(bytes + pos + 16);
+            if (isfinite(x1) && isfinite(y1) && isfinite(x2) && isfinite(y2) && isfinite(lw) &&
+                g_ext_methods.on_canvas_stroke_line != NULL) {
+                (*env)->CallVoidMethod(
+                    env, driver->host_bridge, g_ext_methods.on_canvas_stroke_line,
+                    (jint)node_id, (jfloat)x1, (jfloat)y1, (jfloat)x2, (jfloat)y2, (jfloat)lw,
+                    (jint)bytes[pos + 20], (jint)bytes[pos + 21],
+                    (jint)bytes[pos + 22], (jint)bytes[pos + 23]
+                );
+            }
+            pos += 24;
+        } else if (cmd == 0x06 && len - pos >= 4) {
+            if (g_ext_methods.on_canvas_clear != NULL) {
+                (*env)->CallVoidMethod(
+                    env, driver->host_bridge, g_ext_methods.on_canvas_clear,
+                    (jint)node_id,
+                    (jint)bytes[pos], (jint)bytes[pos + 1],
+                    (jint)bytes[pos + 2], (jint)bytes[pos + 3]
+                );
+            }
+            pos += 4;
+        } else {
+            break;
+        }
+    }
+
+    /* ASCII hex fallback for host bridges without onUpdatePropBytes/onCanvas*. */
+    if (g_ext_methods.on_update_prop_bytes == NULL &&
+        driver->on_update_prop_string != NULL &&
+        pos > 0) {
+        static const char k_hex[] = "0123456789abcdef";
+        char *hex = (char *)malloc(pos * 2 + 1);
+        if (hex != NULL) {
+            for (size_t i = 0; i < pos; i++) {
+                hex[i * 2] = k_hex[(bytes[i] >> 4) & 0x0FU];
+                hex[i * 2 + 1] = k_hex[bytes[i] & 0x0FU];
+            }
+            hex[pos * 2] = '\0';
+            vitro_forward_prop_str(driver, env, node_id, "commands_hex", hex, pos * 2);
+            free(hex);
+        }
+    }
+}
+
 static void vitro_forward_prop(
     vitro_android_driver_t *driver,
     JNIEnv *env,
     uint32_t node_id,
     const vitro_prop_t *prop
 ) {
-    if (driver->host_bridge == NULL) {
+    if (driver->host_bridge == NULL || prop == NULL) {
         return;
     }
     jstring jkey = vitro_new_jstring(env, prop->key, prop->key_len);
     const vitro_val_t *val = &prop->value;
+
+    /* Raw binary :canvas commands must never go through NewStringUTF. */
+    if (vitro_key_equals(prop, "commands")) {
+        if (val->type == VITRO_VAL_BINARY) {
+            vitro_forward_canvas_commands(
+                driver, env, node_id, jkey, val->as.binary_val.data, val->as.binary_val.len
+            );
+        } else if (val->type == VITRO_VAL_NIL) {
+            vitro_forward_canvas_commands(driver, env, node_id, jkey, NULL, 0);
+        }
+        (*env)->DeleteLocalRef(env, jkey);
+        return;
+    }
+
+    /* Normalize visual parity & accessibility props cleanly across JNI. */
+    if (vitro_key_equals(prop, "background_gradient")) {
+        if (val->type == VITRO_VAL_BINARY &&
+            vitro_validate_linear_gradient(
+                (const char *)val->as.binary_val.data, val->as.binary_val.len)) {
+            vitro_forward_prop_str(
+                driver, env, node_id, "background_gradient",
+                (const char *)val->as.binary_val.data, val->as.binary_val.len
+            );
+        } else if (val->type == VITRO_VAL_NIL) {
+            vitro_forward_prop_str(driver, env, node_id, "background_gradient", "", 0);
+        }
+        (*env)->DeleteLocalRef(env, jkey);
+        return;
+    }
+
+    if (vitro_key_equals(prop, "symbol")) {
+        const char *src = NULL;
+        size_t slen = 0;
+        if (val->type == VITRO_VAL_BINARY) {
+            src = (const char *)val->as.binary_val.data;
+            slen = val->as.binary_val.len;
+        } else if (val->type == VITRO_VAL_ATOM) {
+            src = val->as.atom_val.data;
+            slen = val->as.atom_val.len;
+        }
+        vitro_forward_prop_str(driver, env, node_id, "symbol", src, slen);
+        const char *mapped = vitro_map_sf_symbol_android(src, slen);
+        if (mapped != NULL) {
+            vitro_forward_prop_str(driver, env, node_id, "symbol_icon", mapped, strlen(mapped));
+        }
+        (*env)->DeleteLocalRef(env, jkey);
+        return;
+    }
+
+    if (vitro_key_equals(prop, "animate_ms") || vitro_key_equals(prop, "letter_spacing")) {
+        double num = 0.0;
+        if (val->type == VITRO_VAL_FLOAT64) {
+            num = isfinite(val->as.float64_val) ? val->as.float64_val : 0.0;
+        } else if (val->type == VITRO_VAL_INT64) {
+            num = (double)val->as.int64_val;
+        }
+        if (vitro_key_equals(prop, "animate_ms") && num < 0.0) {
+            num = 0.0;
+        }
+        if (driver->on_update_prop_double != NULL) {
+            (*env)->CallVoidMethod(
+                env, driver->host_bridge, driver->on_update_prop_double,
+                (jint)node_id, jkey, (jdouble)num
+            );
+        }
+        (*env)->DeleteLocalRef(env, jkey);
+        return;
+    }
+
+    if (vitro_key_equals(prop, "tabular_nums")) {
+        bool b = (val->type == VITRO_VAL_BOOL) ? val->as.bool_val : false;
+        if (driver->on_update_prop_bool != NULL) {
+            (*env)->CallVoidMethod(
+                env, driver->host_bridge, driver->on_update_prop_bool,
+                (jint)node_id, jkey, (jboolean)(b ? JNI_TRUE : JNI_FALSE)
+            );
+        }
+        (*env)->DeleteLocalRef(env, jkey);
+        return;
+    }
+
+    if (vitro_key_equals(prop, "vibrancy") || vitro_key_equals(prop, "text_overflow") ||
+        vitro_key_equals(prop, "a11y_label") || vitro_key_equals(prop, "a11y_role")) {
+        if (val->type == VITRO_VAL_NIL && driver->on_update_prop_string != NULL) {
+            jstring empty = (*env)->NewStringUTF(env, "");
+            (*env)->CallVoidMethod(
+                env, driver->host_bridge, driver->on_update_prop_string,
+                (jint)node_id, jkey, empty
+            );
+            (*env)->DeleteLocalRef(env, empty);
+            (*env)->DeleteLocalRef(env, jkey);
+            return;
+        }
+    }
+
+    if ((vitro_key_equals(prop, "symbol_color") || vitro_key_equals(prop, "focus_ring_color")) &&
+        val->type == VITRO_VAL_NIL) {
+        if (driver->on_update_prop_rgba != NULL) {
+            (*env)->CallVoidMethod(
+                env, driver->host_bridge, driver->on_update_prop_rgba,
+                (jint)node_id, jkey, (jint)0, (jint)0, (jint)0, (jint)0
+            );
+        }
+        (*env)->DeleteLocalRef(env, jkey);
+        return;
+    }
 
     switch (val->type) {
         case VITRO_VAL_BINARY:
@@ -336,6 +800,9 @@ void vitro_android_shutdown(vitro_android_driver_t *driver, JNIEnv *env) {
 
     if (g_active_driver == driver) {
         g_active_driver = NULL;
+    }
+    if (g_ext_methods.driver == driver) {
+        memset(&g_ext_methods, 0, sizeof(g_ext_methods));
     }
 
     if (driver->main_looper != NULL) {

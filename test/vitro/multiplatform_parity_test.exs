@@ -97,5 +97,29 @@ defmodule Vitro.MultiplatformParityTest do
       assert win_hdr =~ "vitro_driver.h" or win_src =~ "vitro_driver.h"
       assert win_src =~ "vitro_protocol.h" or win_hdr =~ "vitro_protocol.h"
     end
+
+    test "all 5 native drivers handle visual parity props and all 6 Canvas 2D opcodes (0x01..0x06)" do
+      root = Path.expand("../..", __DIR__)
+
+      driver_paths = [
+        "c_src/macos/appkit_driver.m",
+        "c_src/ios/uikit_driver.m",
+        "c_src/linux/gtk4_driver.c",
+        "c_src/windows/win32_driver.c",
+        "c_src/android/android_driver.c"
+      ]
+
+      for rel <- driver_paths do
+        src = File.read!(Path.join(root, rel))
+
+        for prop <- ["background_gradient", "text_overflow", "tabular_nums", "symbol"] do
+          assert src =~ prop, "expected #{rel} to handle #{prop}"
+        end
+
+        for opcode <- ["0x01", "0x02", "0x03", "0x04", "0x05", "0x06"] do
+          assert src =~ opcode, "expected #{rel} to handle Canvas 2D opcode #{opcode}"
+        end
+      end
+    end
   end
 end
