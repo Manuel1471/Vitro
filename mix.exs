@@ -57,14 +57,16 @@ defmodule Vitro.MixProject do
       source_ref: "v#{@version}",
       source_url: @source_url,
       extras:
-        [
-          "README.md",
-          "CHANGELOG.md",
-          "CONTRIBUTING.md",
-          "docs/architecture.md"
-        ] ++
-          Enum.sort(Path.wildcard("docs/guides/*.md")) ++
-          Enum.sort(Path.wildcard("docs/spec/*.md")),
+        ([
+           "README.md",
+           "CHANGELOG.md",
+           "CONTRIBUTING.md",
+           "docs/architecture.md",
+           "docs/guides/native_plugins.md"
+         ] ++
+           Enum.sort(Path.wildcard("docs/guides/*.md")) ++
+           Enum.sort(Path.wildcard("docs/spec/*.md")))
+        |> Enum.uniq(),
       groups_for_modules: [
         "Core & UI DSL": [
           Vitro,
@@ -157,6 +159,18 @@ defmodule Vitro.MixProject do
           Vitro.DevTools.Inspector,
           Vitro.DevTools.Overlay,
           Vitro.DevTools.Profiler
+        ],
+        "Native Plugins & Channels": [
+          Vitro.Channel,
+          Vitro.Channel.Codec,
+          Vitro.Channel.Transport,
+          Vitro.Channel.Transport.Memory,
+          Vitro.Plugin,
+          Vitro.Plugins.Haptics,
+          Vitro.Plugins.SecureStorage,
+          Vitro.Plugins.Biometrics,
+          Vitro.Plugins.Share,
+          Vitro.Plugins.DeviceInfo
         ],
         "Mix Tasks": [
           Mix.Tasks.Vitro.Build,

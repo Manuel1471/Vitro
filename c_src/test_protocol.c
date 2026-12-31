@@ -1,4 +1,5 @@
 #include "vitro_protocol.h"
+#include "vitro_plugin.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -844,6 +845,162 @@ static void test_deterministic_fuzzer(uint64_t *out_checksum) {
     *out_checksum = checksum;
 }
 
+static int test_plugin_echo_v1(
+    const char *method,
+    const uint8_t *args_buf,
+    size_t args_len,
+    uint8_t *out_buf,
+    size_t out_cap,
+    size_t *out_len,
+    void *userdata
+) {
+    int tag = (userdata != NULL) ? *(const int *)userdata : 0;
+    char prefix[32];
+    int n = snprintf(prefix, sizeof(prefix), "%s:%d:", method, tag);
+    ASSERT_TRUE(n > 0 && (size_t)n < sizeof(prefix));
+
+    size_t needed = (size_t)n + args_len;
+    *out_len = needed;
+    if (out_buf == NULL || out_cap < needed) {
+        return VITRO_ERR_BUFFER_TOO_SMALL;
+    }
+
+    memcpy(out_buf, prefix, (size_t)n);
+    if (args_len > 0U) {
+        memcpy(out_buf + (size_t)n, args_buf, args_len);
+    }
+    return VITRO_OK;
+}
+
+static int test_plugin_echo_v2(
+    const char *method,
+    const uint8_t *args_buf,
+    size_t args_len,
+    uint8_t *out_buf,
+    size_t out_cap,
+    size_t *out_len,
+    void *userdata
+) {
+    (void)method;
+    (void)args_buf;
+    (void)args_len;
+    int tag = (userdata != NULL) ? *(const int *)userdata : 0;
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "v2:%d", tag);
+    ASSERT_TRUE(n > 0 && (size_t)n < sizeof(tmp));
+
+    *out_len = (size_t)n;
+    if (out_buf == NULL || out_cap < (size_t)n) {
+        return VITRO_ERR_BUFFER_TOO_SMALL;
+    }
+    memcpy(out_buf, tmp, (size_t)n);
+    return VITRO_OK;
+}
+
+static void test_plugin_registry(void) {
+    vitro_plugin_reset();
+    ASSERT_EQ_INT(1, VITRO_PLUGIN_ABI_VERSION);
+    ASSERT_EQ_INT(64, VITRO_MAX_PLUGINS);
+    ASSERT_EQ_INT(-20, VITRO_ERR_NOT_FOUND);
+    ASSERT_EQ_SIZE(0U, vitro_plugin_count());
+
+    uint8_t out[64];
+    size_t out_len = 999U;
+
+    /* NULL and invalid arguments */
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG, vitro_plugin_register(NULL, test_plugin_echo_v1, NULL));
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG, vitro_plugin_register("echo", NULL, NULL));
+    ASSERT_EQ_INT(VITRO_ERR_INVALID_ARG, vitro_plugin_register("", test_plugin_echo_v1, NULL));
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG, vitro_plugin_unregister(NULL));
+    ASSERT_EQ_INT(VITRO_ERR_INVALID_ARG, vitro_plugin_unregister(""));
+    ASSERT_EQ_INT(VITRO_ERR_NOT_FOUND, vitro_plugin_unregister("missing"));
+
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG,
+                  vitro_plugin_invoke(NULL, "ping", NULL, 0U, out, sizeof(out), &out_len));
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG,
+                  vitro_plugin_invoke("echo", NULL, NULL, 0U, out, sizeof(out), &out_len));
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG,
+                  vitro_plugin_invoke("echo", "ping", NULL, 0U, out, sizeof(out), NULL));
+    ASSERT_EQ_INT(VITRO_ERR_INVALID_ARG,
+                  vitro_plugin_invoke("", "ping", NULL, 0U, out, sizeof(out), &out_len));
+    ASSERT_EQ_INT(VITRO_ERR_INVALID_ARG,
+                  vitro_plugin_invoke("echo", "", NULL, 0U, out, sizeof(out), &out_len));
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG,
+                  vitro_plugin_invoke("echo", "ping", NULL, 4U, out, sizeof(out), &out_len));
+    ASSERT_EQ_INT(VITRO_ERR_NULL_ARG,
+                  vitro_plugin_invoke("echo", "ping", NULL, 0U, NULL, 4U, &out_len));
+
+    /* Not found */
+    out_len = 999U;
+    ASSERT_EQ_INT(VITRO_ERR_NOT_FOUND,
+                  vitro_plugin_invoke("echo", "ping", NULL, 0U, out, sizeof(out), &out_len));
+    ASSERT_EQ_SIZE(0U, out_len);
+
+    /* Register and invoke with buffer-too-small retry */
+    int tag1 = 100;
+    int tag2 = 200;
+    ASSERT_EQ_INT(VITRO_OK, vitro_plugin_register("echo", test_plugin_echo_v1, &tag1));
+    ASSERT_EQ_SIZE(1U, vitro_plugin_count());
+
+    const uint8_t args[] = {'h', 'i'};
+    out_len = 0U;
+    ASSERT_EQ_INT(VITRO_ERR_BUFFER_TOO_SMALL,
+                  vitro_plugin_invoke("echo", "say", args, sizeof(args), out, 2U, &out_len));
+    ASSERT_EQ_SIZE(10U, out_len); /* "say:100:hi" */
+
+    out_len = 0U;
+    ASSERT_EQ_INT(VITRO_ERR_BUFFER_TOO_SMALL,
+                  vitro_plugin_invoke("echo", "say", args, sizeof(args), NULL, 0U, &out_len));
+    ASSERT_EQ_SIZE(10U, out_len);
+
+    out_len = 0U;
+    ASSERT_EQ_INT(VITRO_OK,
+                  vitro_plugin_invoke("echo", "say", args, sizeof(args), out, sizeof(out), &out_len));
+    ASSERT_EQ_SIZE(10U, out_len);
+    ASSERT_TRUE(memcmp(out, "say:100:hi", 10U) == 0);
+
+    /* Duplicate overwrite updates handler & userdata without increasing count */
+    ASSERT_EQ_INT(VITRO_OK, vitro_plugin_register("echo", test_plugin_echo_v2, &tag2));
+    ASSERT_EQ_SIZE(1U, vitro_plugin_count());
+
+    out_len = 0U;
+    ASSERT_EQ_INT(VITRO_OK,
+                  vitro_plugin_invoke("echo", "say", args, sizeof(args), out, sizeof(out), &out_len));
+    ASSERT_EQ_SIZE(6U, out_len);
+    ASSERT_TRUE(memcmp(out, "v2:200", 6U) == 0);
+
+    /* Unregister */
+    ASSERT_EQ_INT(VITRO_OK, vitro_plugin_register("other", test_plugin_echo_v1, &tag1));
+    ASSERT_EQ_SIZE(2U, vitro_plugin_count());
+    ASSERT_EQ_INT(VITRO_OK, vitro_plugin_unregister("echo"));
+    ASSERT_EQ_SIZE(1U, vitro_plugin_count());
+    ASSERT_EQ_INT(VITRO_ERR_NOT_FOUND, vitro_plugin_unregister("echo"));
+    ASSERT_EQ_INT(VITRO_ERR_NOT_FOUND,
+                  vitro_plugin_invoke("echo", "say", args, sizeof(args), out, sizeof(out), &out_len));
+    ASSERT_EQ_INT(VITRO_OK,
+                  vitro_plugin_invoke("other", "ok", NULL, 0U, out, sizeof(out), &out_len));
+    ASSERT_EQ_SIZE(7U, out_len);
+    ASSERT_TRUE(memcmp(out, "ok:100:", 7U) == 0);
+    ASSERT_EQ_INT(VITRO_OK, vitro_plugin_unregister("other"));
+    ASSERT_EQ_SIZE(0U, vitro_plugin_count());
+
+    /* Capacity limit (VITRO_MAX_PLUGINS == 64) */
+    for (size_t i = 0U; i < (size_t)VITRO_MAX_PLUGINS; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "plugin_%zu", i);
+        ASSERT_EQ_INT(VITRO_OK, vitro_plugin_register(name, test_plugin_echo_v2, &tag1));
+    }
+    ASSERT_EQ_SIZE((size_t)VITRO_MAX_PLUGINS, vitro_plugin_count());
+    ASSERT_EQ_INT(VITRO_ERR_BUFFER_TOO_SMALL,
+                  vitro_plugin_register("plugin_overflow", test_plugin_echo_v2, &tag1));
+    ASSERT_EQ_SIZE((size_t)VITRO_MAX_PLUGINS, vitro_plugin_count());
+    ASSERT_EQ_INT(VITRO_OK, vitro_plugin_register("plugin_0", test_plugin_echo_v1, &tag2));
+    ASSERT_EQ_SIZE((size_t)VITRO_MAX_PLUGINS, vitro_plugin_count());
+
+    vitro_plugin_reset();
+    ASSERT_EQ_SIZE(0U, vitro_plugin_count());
+}
+
 int main(void) {
     test_roundtrip_and_errors();
     test_encode_all_events();
@@ -851,6 +1008,7 @@ int main(void) {
 
     uint64_t fuzz_checksum = 0U;
     test_deterministic_fuzzer(&fuzz_checksum);
+    test_plugin_registry();
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)

@@ -14,6 +14,7 @@ Welcome to the Vitro documentation. Guides are organized by developer journey—
 - **[UI DSL, Layout, Widgets & Canvas](guides/ui_and_widgets.md)** — `Vitro.UI` primitives, live window branding (`title`, `app_name`, `app_icon`), Flexbox layout rules, native visual polish (`vibrancy`, `background_gradient`, `animate_ms`, SF Symbols), `Vitro.Theme`, `Vitro.Widgets`, `Vitro.Widgets.Advanced`, `Vitro.VirtualList`, `Vitro.Form`, `Vitro.Canvas`, `Vitro.Animation`, and `Vitro.Router`.
 - **[Stateful Components, OTP & Concurrency](guides/components_and_otp.md)** — `Vitro.Component` lifecycle and crash isolation under `DynamicSupervisor`, race-free `Vitro.Async` tasks, `Vitro.Store` (ETS/DETS), `Vitro.PubSub`, and O(1) list virtualization.
 - **[Desktop Integrations, OAuth2 & Accessibility](guides/desktop_and_auth.md)** — Native file/alert dialogs and clipboard (`Vitro.Desktop`), `Vitro.Tray`, `Vitro.WindowManager`, OAuth2 + system browser deep-link flows (`Vitro.Auth`), and accessibility (`a11y_role`, `a11y_label`, `Tab`/`Shift+Tab` focus cycling, and `Vitro.Accessibility` WCAG 2.1 auditing).
+- **[Native Plugins & Channels](guides/native_plugins.md)** — Isolating OS SDK access (Face ID, Keychain, Haptics, Share, Device Info) behind `Vitro.Channel` and `VITRO_PLUGIN_ABI_VERSION 1`, writing custom Elixir/C/Swift/Kotlin plugins, and deterministic `ExUnit` testing with `Vitro.Channel.Transport.Memory`.
 
 ## 3. Testing, Debugging & Performance
 

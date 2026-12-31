@@ -102,6 +102,7 @@ Start in the **[Documentation Hub](docs/README.md)** or jump directly to the gui
 - [UI DSL, Layout, Widgets & Canvas](docs/guides/ui_and_widgets.md) — `Vitro.UI`, Flexbox layout, visual props, `Vitro.Theme`, `Vitro.Widgets`, `Vitro.Widgets.Advanced`, `Vitro.VirtualList`, `Vitro.Form`, `Vitro.Canvas`, `Vitro.Animation`, and `Vitro.Router`.
 - [Stateful Components, OTP & Concurrency](docs/guides/components_and_otp.md) — `Vitro.Component`, supervision & crash recovery, `Vitro.Async`, `Vitro.Store`, `Vitro.PubSub`, and `Vitro.VirtualList`.
 - [Desktop Integrations, OAuth2 & Accessibility](docs/guides/desktop_and_auth.md) — Native dialogs & clipboard (`Vitro.Desktop`), `Vitro.Tray`, `Vitro.WindowManager`, `Vitro.Auth`, and `Vitro.Accessibility`.
+- [Native Plugins & Channels](docs/guides/native_plugins.md) — `Vitro.Channel`, `Vitro.Plugin`, built-in starter plugins (`Haptics`, `SecureStorage`, `Biometrics`, `Share`, `DeviceInfo`), `VITRO_PLUGIN_ABI_VERSION 1` native handlers, and `Transport.Memory` testing.
 - [Testing, Debugging & Performance](docs/guides/testing_and_debugging.md) — Headless `ExUnit` testing with `Vitro.Driver.Memory`, `Vitro.DevTools`, `Vitro.Telemetry`, and runtime performance tuning.
 - [Desktop Packaging & Mobile Builds](docs/guides/packaging_and_mobile.md) — `mix vitro.build`, precompiled binaries, ERTS VM tuning, `mix vitro.mobile`, `mix vitro.ios`, and offline iOS/Android bundling.
 - [Writing a Platform Driver](docs/guides/writing_a_driver.md) — Implementing `Vitro.Driver` backends against the frozen C ABI v1.

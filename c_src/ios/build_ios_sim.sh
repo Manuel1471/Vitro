@@ -27,7 +27,9 @@ xcrun -sdk iphonesimulator clang \
   -framework CoreGraphics \
   -framework Foundation \
   "${C_SRC_DIR}/vitro_protocol.c" \
+  "${C_SRC_DIR}/vitro_plugin.c" \
   "${SCRIPT_DIR}/uikit_driver.m" \
+  "${SCRIPT_DIR}/uikit_plugins.m" \
   "${SCRIPT_DIR}/vitro_ios_sim_host.m" \
   -o "${BIN_PATH}"
 

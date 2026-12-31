@@ -20,7 +20,7 @@ TEST_RUN_ENV ?=
 endif
 
 NIF_SRCS := vitro_protocol.c vitro_nif.c macos/coretext_measurer.m
-HOST_SRCS := vitro_protocol.c macos/appkit_driver.m macos/vitro_macos_host.m
+HOST_SRCS := vitro_protocol.c vitro_plugin.c macos/appkit_driver.m macos/vitro_macos_host.m macos/vitro_macos_plugins.m
 DIALOGS_SRCS := macos/vitro_macos_dialogs.m
 
 .PHONY: all nif host dialogs test_c clean
@@ -34,7 +34,7 @@ host: $(HOST_BIN)
 dialogs: $(DIALOGS_BIN)
 
 test_c: | $(PRIV_DIR)
-	$(CC) -O1 -g -fsanitize=$(SANITIZE) -fno-omit-frame-pointer -Wall -Wextra -Werror -o ../priv/test_protocol test_protocol.c vitro_protocol.c && $(TEST_RUN_ENV) ../priv/test_protocol && rm -f ../priv/test_protocol
+	$(CC) -O1 -g -fsanitize=$(SANITIZE) -fno-omit-frame-pointer -Wall -Wextra -Werror -pthread -o ../priv/test_protocol test_protocol.c vitro_protocol.c vitro_plugin.c && $(TEST_RUN_ENV) ../priv/test_protocol && rm -f ../priv/test_protocol
 
 $(PRIV_DIR):
 	mkdir -p $(PRIV_DIR)
@@ -45,7 +45,7 @@ $(NIF_SO): $(NIF_SRCS) vitro_driver.h vitro_protocol.h macos/coretext_measurer.h
 		-framework CoreText -framework CoreFoundation -framework CoreGraphics \
 		-o $(NIF_SO)
 
-$(HOST_BIN): $(HOST_SRCS) vitro_driver.h vitro_protocol.h macos/appkit_driver.h | $(PRIV_DIR)
+$(HOST_BIN): $(HOST_SRCS) vitro_driver.h vitro_protocol.h vitro_plugin.h macos/appkit_driver.h | $(PRIV_DIR)
 	$(CC) $(OBJCFLAGS) \
 		$(HOST_SRCS) \
 		-framework Cocoa -framework CoreText -framework CoreGraphics \

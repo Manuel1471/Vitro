@@ -58,6 +58,14 @@ echo "  Output: ${OUT_LIB}"
   -c "${C_SRC_DIR}/vitro_protocol.c" \
   -o "${BUILD_DIR}/vitro_protocol.o"
 
+"${CC}" -std=c11 -O2 -Wall -Wextra -Werror \
+  -arch "${ARCH}" \
+  -isysroot "${SDK_PATH}" \
+  "${VERSION_FLAG}" \
+  -I"${C_SRC_DIR}" \
+  -c "${C_SRC_DIR}/vitro_plugin.c" \
+  -o "${BUILD_DIR}/vitro_plugin.o"
+
 "${CC}" -O2 -Wall -Wextra -Werror -fobjc-arc \
   -arch "${ARCH}" \
   -isysroot "${SDK_PATH}" \
@@ -66,9 +74,19 @@ echo "  Output: ${OUT_LIB}"
   -c "${SCRIPT_DIR}/uikit_driver.m" \
   -o "${BUILD_DIR}/uikit_driver.o"
 
+"${CC}" -O2 -Wall -Wextra -Werror -fobjc-arc \
+  -arch "${ARCH}" \
+  -isysroot "${SDK_PATH}" \
+  "${VERSION_FLAG}" \
+  -I"${C_SRC_DIR}" \
+  -c "${SCRIPT_DIR}/uikit_plugins.m" \
+  -o "${BUILD_DIR}/uikit_plugins.o"
+
 rm -f "${OUT_LIB}"
 "${AR}" rcs "${OUT_LIB}" \
   "${BUILD_DIR}/vitro_protocol.o" \
-  "${BUILD_DIR}/uikit_driver.o"
+  "${BUILD_DIR}/vitro_plugin.o" \
+  "${BUILD_DIR}/uikit_driver.o" \
+  "${BUILD_DIR}/uikit_plugins.o"
 
 echo "Built ${OUT_LIB} successfully."
