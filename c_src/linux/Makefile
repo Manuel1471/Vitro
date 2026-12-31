@@ -12,7 +12,7 @@ GTK_LIBS := $(shell $(PKG_CONFIG) --libs gtk4 pangocairo)
 PANGO_CFLAGS := $(shell $(PKG_CONFIG) --cflags pangocairo)
 PANGO_LIBS := $(shell $(PKG_CONFIG) --libs pangocairo)
 
-NIF_SRCS := ../vitro_protocol.c ../vitro_nif.c pango_measurer.c
+NIF_SRCS := ../vitro_protocol.c ../vitro_plugin.c ../vitro_nif.c pango_measurer.c
 HOST_SRCS := ../vitro_protocol.c gtk4_driver.c vitro_linux_host.c
 
 .PHONY: all nif host clean
@@ -26,9 +26,9 @@ host: $(HOST_BIN)
 $(PRIV_DIR):
 	mkdir -p $(PRIV_DIR)
 
-$(NIF_SO): $(NIF_SRCS) ../vitro_driver.h ../vitro_protocol.h | $(PRIV_DIR)
+$(NIF_SO): $(NIF_SRCS) ../vitro_driver.h ../vitro_protocol.h ../vitro_plugin.h | $(PRIV_DIR)
 	$(CC) $(CFLAGS) $(PANGO_CFLAGS) -I"$(ERTS_INCLUDE_DIR)" -shared -fPIC \
-		$(NIF_SRCS) $(PANGO_LIBS) -lm -o $(NIF_SO)
+		$(NIF_SRCS) $(PANGO_LIBS) -lpthread -lm -o $(NIF_SO)
 
 $(HOST_BIN): $(HOST_SRCS) ../vitro_driver.h ../vitro_protocol.h gtk4_driver.h | $(PRIV_DIR)
 	$(CC) $(CFLAGS) $(GTK_CFLAGS) \

@@ -134,6 +134,7 @@ defmodule Vitro.Widgets.Advanced do
           %{
             key: {table_key, :col, col.key},
             width: col.width,
+            height: max(24.0, row_height),
             align: :center,
             a11y_role: :button,
             a11y_label: header_label
@@ -712,17 +713,37 @@ defmodule Vitro.Widgets.Advanced do
         )
       ])
     else
-      text_opts =
-        %{
+      if on_click != nil do
+        UI.box(
+          %{
+            key: {:span_link, idx},
+            padding: {3.0, 4.0},
+            min_height: 24.0,
+            flex_shrink: 0.0,
+            align: :center,
+            justify: :center,
+            a11y_role: :button,
+            a11y_label: content,
+            on_click: on_click
+          },
+          [
+            UI.text(content,
+              key: {:span, idx},
+              color: color,
+              font_size: font_size,
+              font_weight: weight
+            )
+          ]
+        )
+      else
+        UI.text(content,
           key: {:span, idx},
           color: color,
           font_size: font_size,
           font_weight: weight,
           flex_shrink: 0.0
-        }
-        |> maybe_put_event(:on_click, on_click)
-
-      UI.text(content, text_opts)
+        )
+      end
     end
   end
 

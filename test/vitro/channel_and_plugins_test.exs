@@ -4,6 +4,7 @@ defmodule Vitro.ChannelAndPluginsTest do
   alias Vitro.Channel
   alias Vitro.Channel.Codec
   alias Vitro.Channel.Transport
+  alias Vitro.Driver.MacOS.NIF
   alias Vitro.Plugins.{Biometrics, DeviceInfo, Haptics, SecureStorage, Share}
 
   defmodule CustomEchoPlugin do
@@ -447,6 +448,123 @@ defmodule Vitro.ChannelAndPluginsTest do
                 locale: "es_ES",
                 dark_mode: true
               }} = DeviceInfo.info(channel)
+    end
+  end
+
+  describe "Vitro.Channel.Transport.Native" do
+    test "falls back to :fallback_handlers and returns {:error, :not_found} when missing" do
+      transport =
+        start_supervised!(
+          {Transport.Native,
+           fallback_handlers: %{
+             "secure_storage" => SecureStorage.memory_handler(),
+             "custom_fallback" => fn "echo", %{"msg" => msg} -> {:ok, %{"echo" => msg}} end
+           }}
+        )
+
+      channel = start_supervised!({Channel, transport: {Transport.Native, transport}})
+
+      # Unregistered C plugin falls back to :fallback_handlers
+      assert :ok = SecureStorage.put(channel, "token", "abc")
+      assert {:ok, "abc"} = SecureStorage.get(channel, "token")
+
+      assert {:ok, %{"echo" => "hi"}} =
+               Channel.invoke(channel, "custom_fallback", "echo", %{"msg" => "hi"})
+
+      # Unregistered C plugin with no fallback returns {:error, :not_found}
+      assert {:error, :not_found} = Channel.invoke(channel, "missing_native_plugin", "ping")
+
+      # Dynamic fallback registration, unregistration, and event forwarding
+      :ok =
+        Transport.Native.register_fallback(transport, "dynamic", fn "ok_only", _args -> :ok end)
+
+      assert {:ok, nil} = Channel.invoke(channel, "dynamic", "ok_only")
+
+      :ok = Transport.Native.unregister_fallback(transport, "dynamic")
+      assert {:error, :not_found} = Channel.invoke(channel, "dynamic", "ok_only")
+
+      :ok = Channel.subscribe(channel, "native_ev", "changed")
+      :ok = Transport.Native.emit_event(transport, "native_ev", "changed", %{"ok" => true})
+      assert_receive {:vitro_channel_event, "native_ev", "changed", %{"ok" => true}}
+    end
+
+    test "supports headless fallback mode when use_nif: false" do
+      transport =
+        start_supervised!(
+          {Transport.Native,
+           use_nif: false,
+           fallback_handlers: %{
+             "device_info" => DeviceInfo.memory_handler(os: "HeadlessOS", dark_mode: true),
+             "haptics" => Haptics.memory_handler()
+           }}
+        )
+
+      channel =
+        start_supervised!({Channel, transport: transport, transport_module: Transport.Native})
+
+      assert {:ok, %{os: "HeadlessOS", dark_mode: true}} = DeviceInfo.info(channel)
+      assert :ok = Haptics.impact(channel, :medium)
+      assert {:error, :not_found} = Channel.invoke(channel, "unknown", "ping")
+    end
+
+    @tag :macos
+    test "invokes real native macOS device_info and haptics plugins via NIF.invoke_plugin/3" do
+      assert NIF.loaded?() == true
+
+      assert {:ok, info} = NIF.invoke_plugin("device_info", "info")
+      assert is_binary(info)
+      assert info =~ "os=macos"
+      assert info =~ "platform=macos"
+      assert info =~ "arch="
+      assert info =~ "locale="
+
+      assert {:ok, <<>>} = NIF.invoke_plugin("haptics", "impact", "light")
+      assert {:ok, <<>>} = NIF.invoke_plugin("haptics", "impact", "heavy")
+      assert {:ok, <<>>} = NIF.invoke_plugin("haptics", "selection")
+      assert {:ok, <<>>} = NIF.invoke_plugin("haptics", "notification", "success")
+
+      # Registry & argument validation
+      assert {:error, -20} = NIF.invoke_plugin("unregistered_c_plugin", "ping", <<>>)
+      assert {:error, -21} = NIF.invoke_plugin("device_info", "unknown_method", <<>>)
+      assert {:error, -21} = NIF.invoke_plugin("", "info", <<>>)
+      assert {:error, -21} = NIF.invoke_plugin("device_info", "", <<>>)
+      assert {:error, -21} = NIF.invoke_plugin(String.duplicate("p", 129), "info", <<>>)
+      assert {:error, -21} = NIF.invoke_plugin("device_info", String.duplicate("m", 129), <<>>)
+      assert {:error, -21} = NIF.invoke_plugin("bad\0name", "info", <<>>)
+      assert {:error, -21} = NIF.invoke_plugin("device_info", "bad\0method", <<>>)
+
+      assert_raise ArgumentError, fn -> NIF.invoke_plugin(:not_a_binary, "info", <<>>) end
+    end
+
+    @tag :macos
+    test "routes Vitro.Channel calls through Transport.Native to real macOS C plugins" do
+      transport =
+        start_supervised!(
+          {Transport.Native,
+           fallback_handlers: %{
+             "secure_storage" => SecureStorage.memory_handler()
+           }}
+        )
+
+      channel = start_supervised!({Channel, transport: {Transport.Native, transport}})
+
+      assert {:ok, info} = Channel.invoke(channel, "device_info", "info", %{})
+      assert info =~ "os=macos"
+      assert info =~ "platform=macos"
+
+      assert :ok = Haptics.impact(channel, :light)
+      assert :ok = Haptics.notification(channel, :warning)
+      assert :ok = Haptics.selection(channel)
+
+      # Non-C plugin falls back seamlessly to Elixir fallback handler
+      assert :ok = SecureStorage.put(channel, "native_test_key", "ok")
+      assert {:ok, "ok"} = SecureStorage.get(channel, "native_test_key")
+
+      # Unknown plugin & invalid method return clean errors
+      assert {:error, :not_found} = Channel.invoke(channel, "no_such_plugin", "ping")
+
+      assert {:error, {:native_error, -21}} =
+               Channel.invoke(channel, "device_info", "unknown_method")
     end
   end
 end

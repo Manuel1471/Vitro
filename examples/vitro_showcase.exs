@@ -826,6 +826,8 @@ defmodule VitroShowcaseApp do
               Widgets.button("Dev",
                 key: :mobile_devtools_btn,
                 variant: if(state.devtools_open, do: :primary, else: :secondary),
+                min_width: 44.0,
+                min_height: 28.0,
                 padding: {4.0, 10.0},
                 flex_shrink: 0.0,
                 animate_ms: 120,
@@ -881,7 +883,7 @@ defmodule VitroShowcaseApp do
         shadow_radius: 10.0,
         shadow_offset_y: 3.0
       ],
-      Enum.map(@tabs, fn {id, short_label, _full_label, symbol} ->
+      Enum.map(@tabs, fn {id, short_label, full_label, symbol} ->
         active? = state.active_tab == id
 
         fg =
@@ -901,6 +903,8 @@ defmodule VitroShowcaseApp do
             justify: :center,
             background_color:
               if(active?, do: Theme.color(theme, :primary), else: {:rgba, 0, 0, 0, 0}),
+            a11y_role: :button,
+            a11y_label: full_label,
             on_click: {:select_tab, id}
           ],
           [
@@ -977,11 +981,28 @@ defmodule VitroShowcaseApp do
                     text_overflow: :ellipsis
                   )
                 ]),
-                Widgets.badge("#{snap.ram_mb} MB",
-                  key: :canvas_ram_badge,
-                  variant: :primary,
-                  flex_shrink: 0.0,
-                  theme: theme
+                box(
+                  [
+                    key: :canvas_ram_badge,
+                    padding: {3.0, 9.0},
+                    border_radius: 8.0,
+                    background_color: Theme.color(theme, :surface_alt),
+                    border_width: 1.0,
+                    border_color: Theme.color(theme, :border),
+                    align: :center,
+                    justify: :center,
+                    flex_shrink: 0.0
+                  ],
+                  [
+                    text("#{snap.ram_mb} MB",
+                      key: :canvas_ram_badge_text,
+                      font_size: 11.0,
+                      font_weight: :semibold,
+                      tabular_nums: true,
+                      flex_shrink: 0.0,
+                      color: Theme.color(theme, :text)
+                    )
+                  ]
                 )
               ]
             ),
@@ -1268,8 +1289,24 @@ defmodule VitroShowcaseApp do
           row(
             [key: :form_bottom_row, gap: 12.0, align: :stretch, flex_shrink: 0.0],
             [
-              box([key: :form_identity_slot, flex_grow: 2.0, direction: :column], [identity_card]),
-              box([key: :form_rich_slot, flex_grow: 1.0, direction: :column], [rich_card])
+              box(
+                [
+                  key: :form_identity_slot,
+                  flex_grow: 1.0,
+                  flex_shrink: 1.0,
+                  direction: :column
+                ],
+                [identity_card]
+              ),
+              box(
+                [
+                  key: :form_rich_slot,
+                  width: 300.0,
+                  flex_shrink: 0.0,
+                  direction: :column
+                ],
+                [rich_card]
+              )
             ]
           )
 
@@ -1479,6 +1516,7 @@ defmodule VitroShowcaseApp do
         key: :stress_toggle_btn,
         variant: :primary,
         min_width: if(mobile?, do: 116.0, else: 132.0),
+        min_height: 30.0,
         padding: if(mobile?, do: {7.0, 12.0}, else: {8.0, 16.0}),
         flex_shrink: 0.0,
         animate_ms: 120,
@@ -1506,7 +1544,12 @@ defmodule VitroShowcaseApp do
               border_color:
                 if(selected?, do: Theme.color(theme, :primary), else: Theme.color(theme, :border)),
               background_color:
-                if(selected?, do: accent_soft, else: Theme.color(theme, :background)),
+                if(selected?,
+                  do: Theme.color(theme, :primary),
+                  else: Theme.color(theme, :background)
+                ),
+              a11y_role: :button,
+              a11y_label: "#{count} particles",
               on_click: {:set_stress_count, count}
             ],
             [
@@ -1518,7 +1561,10 @@ defmodule VitroShowcaseApp do
                 align: :center,
                 flex_shrink: 0.0,
                 color:
-                  if(selected?, do: Theme.color(theme, :primary), else: Theme.color(theme, :text))
+                  if(selected?,
+                    do: Theme.color(theme, :primary_text),
+                    else: Theme.color(theme, :text)
+                  )
               )
             ]
           )
@@ -1530,6 +1576,7 @@ defmodule VitroShowcaseApp do
         key: :stress_burst_btn,
         variant: :secondary,
         min_width: 196.0,
+        min_height: 30.0,
         padding: if(mobile?, do: {7.0, 14.0}, else: {8.0, 16.0}),
         flex_shrink: 0.0,
         animate_ms: 120,
@@ -1886,7 +1933,8 @@ defmodule VitroShowcaseApp do
             text(subtitle,
               key: {:metric_sub, id},
               font_size: 10.0,
-              color: Theme.color(theme, :primary)
+              font_weight: :medium,
+              color: Theme.color(theme, :text)
             )
           ]
         )
@@ -2372,10 +2420,10 @@ defmodule VitroShowcaseApp do
         ),
         Advanced.rich_text(
           [
-            %{text: "Vitro ", bold: true},
-            %{text: "OTP 28", code: true},
-            %{text: " • ", color: Theme.color(theme, :text_muted)},
-            %{text: "Inspect Live Link", on_click: :rich_link_clicked}
+            %{text: "Vitro ", bold: true, size: 12.5},
+            %{text: "OTP 28", code: true, size: 12.0},
+            %{text: " • ", color: Theme.color(theme, :text_muted), size: 12.5},
+            %{text: "Inspect Live Link", size: 12.5, on_click: :rich_link_clicked}
           ],
           key: :showcase_rich_text,
           theme: theme
@@ -3275,7 +3323,7 @@ defmodule VitroShowcaseApp do
             surface_alt: {:rgba, 30, 41, 59, 255},
             border: {:rgba, 51, 65, 85, 255},
             text: {:rgba, 248, 250, 252, 255},
-            text_muted: {:rgba, 148, 163, 184, 255},
+            text_muted: {:rgba, 168, 184, 206, 255},
             primary: primary,
             primary_text: primary_text,
             focus_ring: primary

@@ -10,18 +10,30 @@
 
 #include <erl_nif.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "vitro_driver.h"
+#include "vitro_plugin.h"
 #include "vitro_protocol.h"
 
 #define VITRO_NIF_STACK_QUERIES 16U
+#define VITRO_NIF_PLUGIN_NAME_MAX 128U
+#define VITRO_NIF_PLUGIN_STACK_BUF 4096U
+
+#ifdef __APPLE__
+extern void vitro_macos_register_default_plugins(void);
+#endif
 
 static int nif_load(ErlNifEnv *env, void **priv_data, ERL_NIF_TERM load_info) {
     (void)env;
     (void)priv_data;
     (void)load_info;
+#ifdef __APPLE__
+    vitro_macos_register_default_plugins();
+#endif
     return 0;
 }
 
@@ -239,10 +251,138 @@ badarg:
     return enif_make_badarg(env);
 }
 
+static ERL_NIF_TERM nif_invoke_plugin(
+    ErlNifEnv *env,
+    int argc,
+    const ERL_NIF_TERM argv[]
+) {
+    if (argc != 3) {
+        return enif_make_badarg(env);
+    }
+
+    ErlNifBinary plugin_bin;
+    ErlNifBinary method_bin;
+    ErlNifBinary args_bin;
+
+    if (!enif_inspect_binary(env, argv[0], &plugin_bin) ||
+        !enif_inspect_binary(env, argv[1], &method_bin) ||
+        !enif_inspect_binary(env, argv[2], &args_bin)) {
+        return enif_make_badarg(env);
+    }
+
+    if (plugin_bin.size == 0U || plugin_bin.size > VITRO_NIF_PLUGIN_NAME_MAX ||
+        method_bin.size == 0U || method_bin.size > VITRO_NIF_PLUGIN_NAME_MAX) {
+        return enif_make_tuple2(
+            env,
+            enif_make_atom(env, "error"),
+            enif_make_int(env, VITRO_ERR_INVALID_ARG)
+        );
+    }
+
+    if (memchr(plugin_bin.data, '\0', plugin_bin.size) != NULL ||
+        memchr(method_bin.data, '\0', method_bin.size) != NULL) {
+        return enif_make_tuple2(
+            env,
+            enif_make_atom(env, "error"),
+            enif_make_int(env, VITRO_ERR_INVALID_ARG)
+        );
+    }
+
+    char plugin_name[VITRO_NIF_PLUGIN_NAME_MAX + 1U];
+    char method_name[VITRO_NIF_PLUGIN_NAME_MAX + 1U];
+
+    memcpy(plugin_name, plugin_bin.data, plugin_bin.size);
+    plugin_name[plugin_bin.size] = '\0';
+
+    memcpy(method_name, method_bin.data, method_bin.size);
+    method_name[method_bin.size] = '\0';
+
+    const uint8_t empty = 0;
+    const uint8_t *args_ptr =
+        (args_bin.size > 0U && args_bin.data != NULL) ? args_bin.data : &empty;
+
+    uint8_t stack_out[VITRO_NIF_PLUGIN_STACK_BUF];
+    uint8_t *out_buf = stack_out;
+    size_t out_cap = sizeof(stack_out);
+    size_t out_len = 0U;
+    bool using_heap = false;
+
+    int rc = vitro_plugin_invoke(
+        plugin_name,
+        method_name,
+        args_ptr,
+        args_bin.size,
+        out_buf,
+        out_cap,
+        &out_len
+    );
+
+    if (rc == VITRO_ERR_BUFFER_TOO_SMALL && out_len > out_cap) {
+        uint8_t *heap_buf = (uint8_t *)enif_alloc(out_len);
+        if (heap_buf == NULL) {
+            return enif_make_tuple2(
+                env,
+                enif_make_atom(env, "error"),
+                enif_make_int(env, VITRO_ERR_ALLOC)
+            );
+        }
+
+        out_buf = heap_buf;
+        out_cap = out_len;
+        using_heap = true;
+        out_len = 0U;
+
+        rc = vitro_plugin_invoke(
+            plugin_name,
+            method_name,
+            args_ptr,
+            args_bin.size,
+            out_buf,
+            out_cap,
+            &out_len
+        );
+    }
+
+    if (rc != VITRO_OK) {
+        if (using_heap) {
+            enif_free(out_buf);
+        }
+        return enif_make_tuple2(
+            env,
+            enif_make_atom(env, "error"),
+            enif_make_int(env, rc)
+        );
+    }
+
+    ERL_NIF_TERM out_term;
+    unsigned char *dst = enif_make_new_binary(env, out_len, &out_term);
+    if (dst == NULL) {
+        if (using_heap) {
+            enif_free(out_buf);
+        }
+        return enif_make_tuple2(
+            env,
+            enif_make_atom(env, "error"),
+            enif_make_int(env, VITRO_ERR_ALLOC)
+        );
+    }
+
+    if (out_len > 0U) {
+        memcpy(dst, out_buf, out_len);
+    }
+
+    if (using_heap) {
+        enif_free(out_buf);
+    }
+
+    return enif_make_tuple2(env, enif_make_atom(env, "ok"), out_term);
+}
+
 static ErlNifFunc nif_funcs[] = {
     {"abi_version", 0, nif_abi_version, 0},
     {"validate_batch", 1, nif_validate_batch, 0},
-    {"measure_text_batch", 1, nif_measure_text_batch, 0}
+    {"measure_text_batch", 1, nif_measure_text_batch, 0},
+    {"invoke_plugin", 3, nif_invoke_plugin, 0}
 };
 
 ERL_NIF_INIT(

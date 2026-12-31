@@ -96,6 +96,21 @@ defmodule Vitro.Driver.MacOS.NIF do
     :erlang.nif_error(:nif_not_loaded)
   end
 
+  @doc """
+  Invokes a registered native C plugin handler via `vitro_plugin_invoke`.
+
+  Returns `{:ok, out_bin}` on success, `{:error, rc}` when the native C
+  plugin returns a non-zero status code, or `{:error, :nif_not_loaded}` when
+  the NIF library is not loaded.
+  """
+  @spec invoke_plugin(String.t(), String.t(), binary()) ::
+          {:ok, binary()} | {:error, integer() | :nif_not_loaded}
+  def invoke_plugin(_plugin, _method, _args_bin \\ <<>>) do
+    :erlang.nif_error(:nif_not_loaded)
+  rescue
+    ErlangError -> {:error, :nif_not_loaded}
+  end
+
   @impl Vitro.TextMetrics.Measurer
   @spec measure_batch([Query.t()]) :: [Result.t()]
   def measure_batch([]), do: []

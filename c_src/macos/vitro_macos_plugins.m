@@ -30,8 +30,12 @@ static bool vitro_args_contains(const uint8_t *buf, size_t len, const char *need
 static void vitro_macos_run_on_main(dispatch_block_t block) {
     if ([NSThread isMainThread]) {
         block();
-    } else {
+    } else if (NSApp != nil && [NSApp isRunning]) {
         dispatch_sync(dispatch_get_main_queue(), block);
+    } else {
+        /* Headless host (e.g. BEAM NIF): no AppKit main runloop is pumping
+         * dispatch_get_main_queue(), so execute directly without deadlocking. */
+        block();
     }
 }
 

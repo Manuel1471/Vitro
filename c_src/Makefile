@@ -19,7 +19,7 @@ SANITIZE ?= address,undefined
 TEST_RUN_ENV ?=
 endif
 
-NIF_SRCS := vitro_protocol.c vitro_nif.c macos/coretext_measurer.m
+NIF_SRCS := vitro_protocol.c vitro_plugin.c vitro_nif.c macos/coretext_measurer.m macos/vitro_macos_plugins.m
 HOST_SRCS := vitro_protocol.c vitro_plugin.c macos/appkit_driver.m macos/vitro_macos_host.m macos/vitro_macos_plugins.m
 DIALOGS_SRCS := macos/vitro_macos_dialogs.m
 
@@ -39,10 +39,10 @@ test_c: | $(PRIV_DIR)
 $(PRIV_DIR):
 	mkdir -p $(PRIV_DIR)
 
-$(NIF_SO): $(NIF_SRCS) vitro_driver.h vitro_protocol.h macos/coretext_measurer.h | $(PRIV_DIR)
+$(NIF_SO): $(NIF_SRCS) vitro_driver.h vitro_protocol.h vitro_plugin.h macos/coretext_measurer.h | $(PRIV_DIR)
 	$(CC) $(CFLAGS) -I"$(ERTS_INCLUDE_DIR)" -shared -undefined dynamic_lookup -fPIC -fobjc-arc \
 		$(NIF_SRCS) \
-		-framework CoreText -framework CoreFoundation -framework CoreGraphics \
+		-framework AppKit -framework CoreText -framework CoreFoundation -framework CoreGraphics \
 		-o $(NIF_SO)
 
 $(HOST_BIN): $(HOST_SRCS) vitro_driver.h vitro_protocol.h vitro_plugin.h macos/appkit_driver.h | $(PRIV_DIR)
