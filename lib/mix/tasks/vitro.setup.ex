@@ -16,6 +16,8 @@ defmodule Mix.Tasks.Vitro.Setup do
     * `--build-fallback` - Fall back to `mix vitro.compile_native` if
       precompiled download fails.
     * `--sha256` - Optional expected SHA-256 hex digest to verify tarball.
+    * `--verify-checksums` / `--no-verify-checksums` - Automatically fetch and
+      verify `SHA256SUMS.txt` when `--sha256` is omitted (defaults to `true`).
     * `--base-url` - Optional release base URL override.
     * `--repo` - Optional GitHub `"owner/repo"` override.
     * `--priv-dir` - Optional target `priv` directory override.
@@ -33,6 +35,7 @@ defmodule Mix.Tasks.Vitro.Setup do
     check: :boolean,
     build_fallback: :boolean,
     sha256: :string,
+    verify_checksums: :boolean,
     base_url: :string,
     repo: :string,
     priv_dir: :string
@@ -97,10 +100,13 @@ defmodule Mix.Tasks.Vitro.Setup do
 
   defp build_ensure_opts(opts) do
     version = Keyword.get(opts, :version) || project_version()
+    expected_sha256 = Keyword.get(opts, :sha256)
+    verify_checksums? = Keyword.get(opts, :verify_checksums, true)
 
     [version: version]
     |> maybe_put(:force, Keyword.get(opts, :force))
-    |> maybe_put(:expected_sha256, Keyword.get(opts, :sha256))
+    |> maybe_put(:expected_sha256, expected_sha256)
+    |> maybe_put(:verify_checksum, is_nil(expected_sha256) and verify_checksums?)
     |> maybe_put(:base_url, Keyword.get(opts, :base_url))
     |> maybe_put(:repo, Keyword.get(opts, :repo))
     |> maybe_put(:priv_dir, Keyword.get(opts, :priv_dir))
@@ -129,6 +135,9 @@ defmodule Mix.Tasks.Vitro.Setup do
 
   defp format_error(:checksum_mismatch),
     do: "SHA-256 checksum mismatch on downloaded release tarball"
+
+  defp format_error({:checksum_not_found, filename}),
+    do: "SHA-256 checksum for #{filename} not found in SHA256SUMS.txt"
 
   defp format_error({:http_status, status, url}),
     do: "HTTP #{status} fetching #{url}"

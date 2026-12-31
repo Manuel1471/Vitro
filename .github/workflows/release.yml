@@ -62,6 +62,53 @@ jobs:
           name: precompiled-macos
           path: dist/*.tar.gz
 
+  build_macos_x86_64:
+    name: Build macOS (x86_64-apple-darwin)
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Erlang/OTP & Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+
+      - name: Compile Elixir project
+        run: mix compile
+
+      - name: Resolve release version & artifact name
+        id: meta
+        run: |
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
+            VERSION=$(mix run --no-start --no-compile -e 'IO.puts(Mix.Project.config()[:version])')
+          fi
+          TRIPLE=$(mix run --no-start --no-compile -e 'IO.puts(Vitro.Precompiled.target_triple(:macos, :x86_64))')
+          ARTIFACT=$(mix run --no-start --no-compile -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "triple=${TRIPLE}" >> "$GITHUB_OUTPUT"
+          echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+
+      - name: Build macOS native NIF, host & dialogs
+        run: make -C c_src all
+
+      - name: Verify macOS binaries
+        run: ./priv/vitro_macos_host --version
+
+      - name: Package macOS precompiled tarball
+        run: |
+          mkdir -p dist
+          tar -czf "dist/${{ steps.meta.outputs.artifact }}" priv/vitro_macos_*
+
+      - name: Upload macOS tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: precompiled-macos-x86_64
+          path: dist/*.tar.gz
+
   build_linux:
     name: Build Linux (x86_64-unknown-linux-gnu)
     runs-on: ubuntu-latest
@@ -112,6 +159,58 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: precompiled-linux
+          path: dist/*.tar.gz
+
+  build_linux_arm64:
+    name: Build Linux (aarch64-unknown-linux-gnu)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Erlang/OTP & Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+
+      - name: Install GTK4 & Pango dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libpango1.0-dev libcairo2-dev pkg-config
+
+      - name: Compile Elixir project
+        run: mix compile
+
+      - name: Resolve release version & artifact name
+        id: meta
+        run: |
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
+            VERSION=$(mix run --no-start --no-compile -e 'IO.puts(Mix.Project.config()[:version])')
+          fi
+          TRIPLE=$(mix run --no-start --no-compile -e 'IO.puts(Vitro.Precompiled.target_triple(:linux, :aarch64))')
+          ARTIFACT=$(mix run --no-start --no-compile -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "triple=${TRIPLE}" >> "$GITHUB_OUTPUT"
+          echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Linux GTK4 native host & NIF
+        run: make -C c_src/linux all
+
+      - name: Verify Linux host binary
+        run: ./priv/vitro_linux_host --version
+
+      - name: Package Linux precompiled tarball
+        run: |
+          mkdir -p dist
+          tar -czf "dist/${{ steps.meta.outputs.artifact }}" priv/vitro_linux_*
+
+      - name: Upload Linux tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: precompiled-linux-arm64
           path: dist/*.tar.gz
 
   build_windows:
@@ -178,7 +277,7 @@ jobs:
 
   release:
     name: Generate SHA256SUMS & Publish Release
-    needs: [build_macos, build_linux, build_windows]
+    needs: [build_macos, build_macos_x86_64, build_linux, build_linux_arm64, build_windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download all precompiled tarballs

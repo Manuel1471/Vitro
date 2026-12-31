@@ -180,13 +180,29 @@ static void *stdin_reader_thread(void *arg) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
-        printf("vitro_linux_host 1\n");
-        fflush(stdout);
-        return 0;
+    const char *app_name = NULL;
+    const char *app_icon = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0) {
+            printf("vitro_linux_host 1\n");
+            fflush(stdout);
+            return 0;
+        } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+            app_name = argv[++i];
+        } else if (strcmp(argv[i], "--icon") == 0 && i + 1 < argc) {
+            app_icon = argv[++i];
+        }
     }
 
     gtk_init();
+
+    if (app_name != NULL && app_name[0] != '\0') {
+        g_set_prgname(app_name);
+        g_set_application_name(app_name);
+    }
+    if (app_icon != NULL && app_icon[0] != '\0') {
+        gtk_window_set_default_icon_name(app_icon);
+    }
 
     vitro_host_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));

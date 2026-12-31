@@ -180,10 +180,25 @@ static DWORD WINAPI stdin_reader_thread(LPVOID arg) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
-        printf("vitro_windows_host 1\n");
-        fflush(stdout);
-        return 0;
+    const char *app_name = NULL;
+    const char *app_icon = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0) {
+            printf("vitro_windows_host 1\n");
+            fflush(stdout);
+            return 0;
+        } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+            app_name = argv[++i];
+        } else if (strcmp(argv[i], "--icon") == 0 && i + 1 < argc) {
+            app_icon = argv[++i];
+        }
+    }
+
+    if (app_name != NULL && app_name[0] != '\0') {
+        SetEnvironmentVariableA("VITRO_APP_NAME", app_name);
+    }
+    if (app_icon != NULL && app_icon[0] != '\0') {
+        SetEnvironmentVariableA("VITRO_APP_ICON", app_icon);
     }
 
     _setmode(_fileno(stdin), _O_BINARY);

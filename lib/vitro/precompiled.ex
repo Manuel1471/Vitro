@@ -107,23 +107,75 @@ defmodule Vitro.Precompiled do
   def download_url(version, triple, opts \\ []) when is_binary(triple) and is_list(opts) do
     clean_version = normalize_version(version)
     filename = artifact_filename(clean_version, triple)
+    "#{release_base_url(opts)}/v#{clean_version}/#{filename}"
+  end
 
-    base_url =
-      case Keyword.get(opts, :base_url) do
-        url when is_binary(url) and url != "" ->
-          String.trim_trailing(url, "/")
+  @doc """
+  Returns the download URL for the release `SHA256SUMS.txt` manifest for `version`.
 
-        _ ->
-          case Keyword.get(opts, :repo) do
-            repo when is_binary(repo) and repo != "" ->
-              "https://github.com/#{String.trim(repo, "/")}/releases/download"
+  Accepts the same `:base_url` and `:repo` options as `download_url/3`.
+  """
+  @spec checksums_url(String.t(), keyword()) :: String.t()
+  def checksums_url(version, opts \\ []) when is_list(opts) do
+    clean_version = normalize_version(version)
+    "#{release_base_url(opts)}/v#{clean_version}/SHA256SUMS.txt"
+  end
 
-            _ ->
-              @default_base_url
-          end
+  @doc """
+  Parses standard `sha256sum` manifest content (`"<64-hex>  <filename>"`) into
+  a `%{filename => sha256_hex}` map with lowercase hex digests.
+  """
+  @spec parse_checksums(String.t()) :: %{String.t() => String.t()}
+  def parse_checksums(content) when is_binary(content) do
+    content
+    |> String.split(~r/\r?\n/, trim: true)
+    |> Enum.reduce(%{}, fn line, acc ->
+      trimmed = String.trim(line)
+
+      cond do
+        trimmed == "" or String.starts_with?(trimmed, "#") ->
+          acc
+
+        match = Regex.run(~r/^([0-9a-fA-F]{64})\s+\*?(.+)$/, trimmed) ->
+          [_, hex, filename] = match
+          Map.put(acc, String.trim(filename), String.downcase(hex))
+
+        true ->
+          acc
       end
+    end)
+  end
 
-    "#{base_url}/v#{clean_version}/#{filename}"
+  @doc """
+  Downloads `SHA256SUMS.txt` for `version` using the configured `:downloader`
+  and looks up the expected SHA-256 hex digest for the `triple` artifact.
+  """
+  @spec fetch_expected_sha256(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def fetch_expected_sha256(version, triple, opts \\ [])
+      when is_binary(triple) and is_list(opts) do
+    clean_version = normalize_version(version)
+    filename = artifact_filename(clean_version, triple)
+    url = Keyword.get_lazy(opts, :checksums_url, fn -> checksums_url(clean_version, opts) end)
+    downloader = Keyword.get(opts, :downloader, &httpc_download/2)
+
+    staging_dir =
+      Path.join(System.tmp_dir!(), "vitro_checksums_#{System.unique_integer([:positive])}")
+
+    checksums_path = Path.join(staging_dir, "SHA256SUMS.txt")
+
+    try do
+      File.mkdir_p!(staging_dir)
+
+      with :ok <- run_downloader(downloader, url, checksums_path),
+           {:ok, content} <- File.read(checksums_path) do
+        content
+        |> parse_checksums()
+        |> lookup_checksum(filename)
+      end
+    after
+      File.rm_rf(staging_dir)
+    end
   end
 
   @doc """
@@ -267,6 +319,9 @@ defmodule Vitro.Precompiled do
     * `:base_url` - Release base URL passed to `download_url/3`.
     * `:repo` - GitHub `"owner/repo"` passed to `download_url/3`.
     * `:expected_sha256` - Optional SHA-256 hex digest to verify before extraction.
+    * `:verify_checksum` - When `true` and `:expected_sha256` is `nil`,
+      automatically fetches `SHA256SUMS.txt` via `fetch_expected_sha256/3` and
+      verifies the downloaded tarball before extraction (`false`).
     * `:force` - Re-download and extract even if artifacts already exist (`false`).
     * `:downloader` - Custom downloader function `(url, dest_path) -> :ok | {:ok, path} | {:error, term()}`
       or `(url) -> {:ok, binary()} | {:error, term()}`.
@@ -295,22 +350,63 @@ defmodule Vitro.Precompiled do
         version = normalize_version(Keyword.get_lazy(opts, :version, &default_version/0))
         url = Keyword.get_lazy(opts, :url, fn -> download_url(version, triple, opts) end)
         expected_sha256 = Keyword.get(opts, :expected_sha256)
+        verify_checksum? = Keyword.get(opts, :verify_checksum, false)
         downloader = Keyword.get(opts, :downloader, &httpc_download/2)
 
-        download_and_extract(
-          url,
-          priv_dir,
-          triple,
-          version,
-          artifacts,
-          expected_sha256,
-          downloader
-        )
+        with {:ok, resolved_sha256} <-
+               resolve_expected_sha256(expected_sha256, verify_checksum?, version, triple, opts) do
+          download_and_extract(
+            url,
+            priv_dir,
+            triple,
+            version,
+            artifacts,
+            resolved_sha256,
+            downloader
+          )
+        end
       end
     end
   end
 
   # --- Private Helpers ---
+
+  defp release_base_url(opts) do
+    case Keyword.get(opts, :base_url) do
+      url when is_binary(url) and url != "" ->
+        String.trim_trailing(url, "/")
+
+      _ ->
+        case Keyword.get(opts, :repo) do
+          repo when is_binary(repo) and repo != "" ->
+            "https://github.com/#{String.trim(repo, "/")}/releases/download"
+
+          _ ->
+            @default_base_url
+        end
+    end
+  end
+
+  defp lookup_checksum(checksums, filename) do
+    case Map.fetch(checksums, filename) do
+      {:ok, sha256} ->
+        {:ok, sha256}
+
+      :error ->
+        case Enum.find(checksums, fn {key, _val} -> Path.basename(key) == filename end) do
+          {_key, sha256} -> {:ok, sha256}
+          nil -> {:error, {:checksum_not_found, filename}}
+        end
+    end
+  end
+
+  defp resolve_expected_sha256(nil, true, version, triple, opts) do
+    fetch_expected_sha256(version, triple, opts)
+  end
+
+  defp resolve_expected_sha256(expected_sha256, _verify_checksum?, _version, _triple, _opts) do
+    {:ok, expected_sha256}
+  end
 
   defp fetch_required_artifacts(triple) do
     case Map.fetch(@triple_artifacts, triple) do

@@ -383,6 +383,8 @@ static void vitro_dispatch_key(
 @property (nonatomic, assign) BOOL vitroA11yInteractive;
 @property (nonatomic, copy, nullable) NSString *vitroA11yLabel;
 @property (nonatomic, copy, nullable) NSAccessibilityRole vitroA11yRole;
+@property (nonatomic, copy, nullable) NSArray<NSString *> *contextMenuItems;
+@property (nonatomic, assign) BOOL acceptFileDrop;
 - (void)applyVibrancyStyle:(NSString * _Nullable)style;
 - (void)applyBackgroundGradient:(NSString * _Nullable)spec;
 @end
@@ -397,7 +399,6 @@ static void vitro_dispatch_key(
         _baseOpacity = 1.0;
         _shadowRadius = 6.0;
         _shadowOffsetY = 2.0;
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     }
     return self;
 }
@@ -710,6 +711,50 @@ static void vitro_dispatch_key(
 - (void)rightMouseDown:(NSEvent *)event {
     vitro_dispatch_pointer(
         self.driver, self.nodeId, VITRO_EVENT_POINTER_DOWN, self, event, VITRO_BUTTON_SECONDARY);
+    [super rightMouseDown:event];
+}
+
+- (nullable NSMenu *)menuForEvent:(NSEvent *)event {
+    if (self.contextMenuItems == nil || self.contextMenuItems.count == 0) {
+        return [super menuForEvent:event];
+    }
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+    menu.autoenablesItems = NO;
+    for (NSString *title in self.contextMenuItems) {
+        if ([title isEqualToString:@"-"] || [title isEqualToString:@"---"]) {
+            [menu addItem:[NSMenuItem separatorItem]];
+            continue;
+        }
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
+                                                      action:@selector(vitroContextMenuItemSelected:)
+                                               keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = title;
+        item.enabled = YES;
+        [menu addItem:item];
+    }
+    return menu;
+}
+
+- (void)vitroContextMenuItemSelected:(NSMenuItem *)sender {
+    if (self.driver == nil || self.nodeId == 0) {
+        return;
+    }
+    NSString *title = [sender.representedObject isKindOfClass:[NSString class]]
+        ? (NSString *)sender.representedObject
+        : sender.title;
+    if (title == nil || title.length == 0) {
+        return;
+    }
+    NSString *payload = [@"\x1F" "vitro_ctx:" stringByAppendingString:title];
+    NSData *utf8 = [payload dataUsingEncoding:NSUTF8StringEncoding];
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = VITRO_EVENT_TEXT_CHANGED;
+    ev.node_id = self.nodeId;
+    ev.as.text_changed.text = (utf8 != nil && utf8.length > 0) ? (const char *)utf8.bytes : "";
+    ev.as.text_changed.text_len = (utf8 != nil) ? (uint32_t)utf8.length : 0;
+    [self.driver emitEvent:&ev];
 }
 
 - (void)rightMouseUp:(NSEvent *)event {
@@ -754,6 +799,9 @@ static void vitro_dispatch_key(
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    if (!self.acceptFileDrop) {
+        return NSDragOperationNone;
+    }
     NSPasteboard *pb = [sender draggingPasteboard];
     NSDictionary *opts = @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
     if ([pb canReadObjectForClasses:@[[NSURL class]] options:opts]) {
@@ -763,6 +811,9 @@ static void vitro_dispatch_key(
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    if (!self.acceptFileDrop) {
+        return NO;
+    }
     NSPasteboard *pb = [sender draggingPasteboard];
     NSDictionary *opts = @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
     NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:opts];
@@ -780,7 +831,7 @@ static void vitro_dispatch_key(
     }
     if (self.driver != nil && self.nodeId != 0) {
         NSString *joined = [paths componentsJoinedByString:@"\n"];
-        NSString *payload = [@"vitro_drop:" stringByAppendingString:joined];
+        NSString *payload = [@"\x1F" "vitro_drop:" stringByAppendingString:joined];
         NSData *utf8 = [payload dataUsingEncoding:NSUTF8StringEncoding];
         vitro_event_t ev;
         memset(&ev, 0, sizeof(ev));
@@ -1055,6 +1106,7 @@ static void vitro_dispatch_key(
             contentW = w;
         }
         CGFloat tvH = MAX(h, self.textView.frame.size.height);
+        self.textView.minSize = NSMakeSize(0.0, h);
         self.textView.frame = NSMakeRect(0.0, 0.0, contentW, tvH);
         self.textView.textContainer.containerSize = NSMakeSize(contentW, CGFLOAT_MAX);
 
@@ -1092,11 +1144,18 @@ static void vitro_dispatch_key(
     }
 }
 
+- (void)setToolTip:(NSString *)toolTip {
+    [super setToolTip:toolTip];
+    self.field.toolTip = toolTip;
+    self.textView.toolTip = toolTip;
+}
+
 - (void)setControlledValue:(NSString *)value {
     NSString *next = value ?: @"";
     self.currentValue = next;
     if (self.isMultiline) {
-        if (self.textView != nil && ![self.textView.string isEqualToString:next]) {
+        if (self.textView != nil && !self.textView.hasMarkedText &&
+            ![self.textView.string isEqualToString:next]) {
             self.suppressChange = YES;
             self.textView.string = next;
             self.suppressChange = NO;
@@ -1115,7 +1174,8 @@ static void vitro_dispatch_key(
     }
 
     NSString *str = raw ?: @"";
-    if (self.maxLength > 0 && (NSInteger)str.length > self.maxLength) {
+    if (self.maxLength > 0 && (NSInteger)str.length > self.maxLength &&
+        !(self.isMultiline && self.textView.hasMarkedText)) {
         str = [str substringToIndex:(NSUInteger)self.maxLength];
         self.suppressChange = YES;
         if (self.isMultiline) {
@@ -1948,6 +2008,37 @@ static float vitro_read_f32_be(const uint8_t *p) {
             view.accessibilityRole = role;
             view.accessibilityElement = isLeafElement;
         }
+    } else if (vitro_key_equals(prop, "tooltip")) {
+        NSString *tip = vitro_string_from_val(&prop->value);
+        view.toolTip = (tip != nil && tip.length > 0) ? tip : nil;
+    } else if (vitro_key_equals(prop, "context_menu")) {
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            NSString *spec = vitro_string_from_val(&prop->value);
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            if (spec != nil && spec.length > 0) {
+                NSArray<NSString *> *parts = [spec componentsSeparatedByString:@"|"];
+                NSMutableArray<NSString *> *items = [NSMutableArray arrayWithCapacity:parts.count];
+                for (NSString *part in parts) {
+                    if (part.length > 0) {
+                        [items addObject:part];
+                    }
+                }
+                fv.contextMenuItems = (items.count > 0) ? [items copy] : nil;
+            } else {
+                fv.contextMenuItems = nil;
+            }
+        }
+    } else if (vitro_key_equals(prop, "accept_file_drop")) {
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            BOOL accept = vitro_bool_from_val(&prop->value, NO);
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            fv.acceptFileDrop = accept;
+            if (accept) {
+                [fv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+            } else {
+                [fv unregisterDraggedTypes];
+            }
+        }
     }
 }
 
@@ -1964,16 +2055,27 @@ static float vitro_read_f32_be(const uint8_t *p) {
     BOOL alignDirty = NO;
     BOOL scrollDirty = NO;
 
-    /* Apply animate_ms first so unordered prop maps animate color/opacity in the same batch. */
+    /* Apply animate_ms (and multiline for text inputs) first so unordered prop maps behave
+     * deterministically in the same batch. */
     for (uint16_t i = 0; i < count; i++) {
         if (vitro_key_equals(&props[i], "animate_ms")) {
             [self applyCommonLayerProp:&props[i] toView:entry.view];
+        } else if (entry.primitive == VITRO_PRIM_TEXT_INPUT &&
+                   vitro_key_equals(&props[i], "multiline")) {
+            VitroTextInputView *ti = (VitroTextInputView *)entry.view;
+            BOOL ml = vitro_bool_from_val(&props[i].value, NO);
+            if (ml != ti.isMultiline) {
+                [ti rebuildControlWithMultiline:ml secure:ti.isSecure];
+            }
         }
     }
 
     for (uint16_t i = 0; i < count; i++) {
         const vitro_prop_t *p = &props[i];
         if (vitro_key_equals(p, "animate_ms")) {
+            continue;
+        }
+        if (entry.primitive == VITRO_PRIM_TEXT_INPUT && vitro_key_equals(p, "multiline")) {
             continue;
         }
 
@@ -2141,6 +2243,9 @@ static float vitro_read_f32_be(const uint8_t *p) {
                     fontDirty = YES;
                 } else if (vitro_key_equals(p, "font_size")) {
                     entry.fontSize = (CGFloat)vitro_number_from_val(&p->value, 14.0);
+                    fontDirty = YES;
+                } else if (vitro_key_equals(p, "font_weight")) {
+                    entry.fontWeight = vitro_ns_font_weight(&p->value);
                     fontDirty = YES;
                 } else if (vitro_key_equals(p, "tabular_nums")) {
                     BOOL tab = vitro_bool_from_val(&p->value, NO);

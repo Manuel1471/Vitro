@@ -72,6 +72,7 @@ typedef struct vitro_gtk_node {
     bool is_secure;
     bool is_disabled;
     int max_length;
+    bool has_explicit_title;
 
     /* Image / Symbol state */
     GtkWidget *picture_widget;
@@ -1126,6 +1127,12 @@ static void handle_create_node(
             gtk_window_set_default_size(GTK_WINDOW(win), 800, 600);
             gtk_window_set_resizable(GTK_WINDOW(win), TRUE);
 
+            const char *app_name = g_get_application_name();
+            if (app_name != NULL && app_name[0] != '\0' &&
+                strcmp(app_name, "vitro_linux_host") != 0) {
+                gtk_window_set_title(GTK_WINDOW(win), app_name);
+            }
+
             GtkWidget *root = gtk_fixed_new();
             gtk_window_set_child(GTK_WINDOW(win), root);
 
@@ -1363,6 +1370,13 @@ static void apply_common_gtk_prop(vitro_gtk_node_t *node, const vitro_prop_t *p,
             -1
         );
         free(role);
+    } else if (key_equals(p, "tooltip")) {
+        char *tip = dup_string_from_val(&p->value);
+        gtk_widget_set_tooltip_text(
+            node->widget,
+            (tip != NULL && tip[0] != '\0') ? tip : NULL
+        );
+        free(tip);
     }
 }
 
@@ -1390,9 +1404,39 @@ static void handle_update_props(
             if (key_equals(p, "title")) {
                 char *t = dup_string_from_val(&p->value);
                 if (t != NULL) {
+                    node->has_explicit_title = true;
                     gtk_window_set_title(GTK_WINDOW(node->widget), t);
                     free(t);
                 }
+            } else if (key_equals(p, "app_name")) {
+                char *name = dup_string_from_val(&p->value);
+                if (name != NULL && name[0] != '\0') {
+                    g_set_application_name(name);
+                    if (!node->has_explicit_title) {
+                        gtk_window_set_title(GTK_WINDOW(node->widget), name);
+                    }
+                }
+                free(name);
+            } else if (key_equals(p, "app_icon")) {
+                char *icon = dup_string_from_val(&p->value);
+                if (icon != NULL && icon[0] != '\0') {
+                    const char *resolved = icon;
+                    char *sf_buf = NULL;
+                    if (strncmp(icon, "sf:", 3) == 0) {
+                        const char *rest = icon + 3;
+                        const char *colon = strchr(rest, ':');
+                        size_t sym_len = (colon != NULL) ? (size_t)(colon - rest) : strlen(rest);
+                        sf_buf = (char *)malloc(sym_len + 1);
+                        if (sf_buf != NULL) {
+                            memcpy(sf_buf, rest, sym_len);
+                            sf_buf[sym_len] = '\0';
+                            resolved = map_sf_symbol_to_icon_name(sf_buf);
+                        }
+                    }
+                    gtk_window_set_icon_name(GTK_WINDOW(node->widget), resolved);
+                    free(sf_buf);
+                }
+                free(icon);
             } else if (key_equals(p, "resizable")) {
                 gtk_window_set_resizable(GTK_WINDOW(node->widget), bool_from_val(&p->value, true));
             } else if (key_equals(p, "visible")) {

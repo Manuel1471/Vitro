@@ -92,6 +92,14 @@ defmodule Vitro.UI do
   end
 
   @doc """
+  Builds a multi-line `:text_input` node with `multiline: true`.
+  """
+  @spec text_area(opts()) :: Node.t()
+  def text_area(opts \\ []) when is_list(opts) or is_map(opts) do
+    Node.text_input(put_opt(opts, :multiline, true))
+  end
+
+  @doc """
   Builds an `:image` node with `source` (or options containing `:source`).
   """
   @spec image(String.t() | opts(), opts()) :: Node.t()

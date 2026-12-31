@@ -17,6 +17,7 @@ defmodule Vitro.MixProject do
       source_url: @source_url,
       homepage_url: @source_url,
       deps: deps(),
+      package: package(),
       docs: docs(),
       releases: releases()
     ]
@@ -36,6 +37,18 @@ defmodule Vitro.MixProject do
   # Optional dev/test tools such as :benchee, :credo, and :dialyxir can be added here when Hex is enabled.
   defp deps do
     []
+  end
+
+  defp package do
+    [
+      licenses: ["GPL-3.0-or-later"],
+      files:
+        ~w(lib c_src docs mix.exs README.md LICENSE CHANGELOG.md CONTRIBUTING.md .formatter.exs),
+      links: %{
+        "GitHub" => @source_url,
+        "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"
+      }
+    ]
   end
 
   defp docs do

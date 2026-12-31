@@ -46,6 +46,19 @@ defmodule Vitro.Node do
                   :bottom
                 ])
 
+  @visual_props MapSet.new([
+                  :tooltip,
+                  :context_menu,
+                  :accept_file_drop,
+                  :multiline,
+                  :rows
+                ])
+
+  @event_props MapSet.new([
+                 :on_context_menu,
+                 :on_file_drop
+               ])
+
   @doc """
   Constructs a `Vitro.Node` of `type`, partitioning `opts` into `:key`, `:memo`,
   `:layout`, `:visual`, and `:events`.
@@ -221,27 +234,41 @@ defmodule Vitro.Node do
         _ ->
           case categorize_prop(type, k) do
             :layout -> {key, memo, Map.put(layout, k, v), visual, events}
-            :visual -> {key, memo, layout, Map.put(visual, k, v), events}
+            :visual -> {key, memo, layout, Map.put(visual, k, normalize_visual(k, v)), events}
             :event -> {key, memo, layout, visual, Map.put(events, k, v)}
           end
       end
     end)
   end
 
+  defp normalize_visual(:context_menu, items) when is_list(items) do
+    Enum.map_join(items, "|", &to_string/1)
+  end
+
+  defp normalize_visual(_key, value), do: value
+
   defp categorize_prop(:text, :align), do: :visual
   defp categorize_prop(_type, :align), do: :layout
 
   defp categorize_prop(type, prop) do
-    if MapSet.member?(@layout_props, prop) do
-      :layout
-    else
-      case Primitive.prop_category(prop) do
-        :layout -> :layout
-        :visual -> :visual
-        :event -> :event
-        :unknown when type == :component -> :visual
-        :unknown -> :visual
-      end
+    cond do
+      MapSet.member?(@layout_props, prop) ->
+        :layout
+
+      MapSet.member?(@event_props, prop) ->
+        :event
+
+      MapSet.member?(@visual_props, prop) ->
+        :visual
+
+      true ->
+        case Primitive.prop_category(prop) do
+          :layout -> :layout
+          :visual -> :visual
+          :event -> :event
+          :unknown when type == :component -> :visual
+          :unknown -> :visual
+        end
     end
   end
 

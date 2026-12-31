@@ -370,10 +370,11 @@ defmodule Vitro.Runtime do
   defp handle_ui_event(state, %Event{} = event) do
     state = apply_event_side_effects(state, event)
 
-    with handler_key when handler_key != nil <- event_handler_key(event),
-         target_id when is_integer(target_id) <- resolve_target_node(state, event),
-         {:ok, owner_node_id, event_tag} <- bubble_event(state.reconciler, target_id, handler_key) do
-      dispatch_to_owner(state, owner_node_id, event_tag, event)
+    with {handler_key, dispatched_event} when handler_key != nil <- prepare_event_dispatch(event),
+         target_id when is_integer(target_id) <- resolve_target_node(state, dispatched_event),
+         {:ok, owner_node_id, event_tag} <-
+           bubble_event(state.reconciler, target_id, handler_key) do
+      dispatch_to_owner(state, owner_node_id, event_tag, dispatched_event)
     else
       _ -> state
     end
@@ -458,6 +459,26 @@ defmodule Vitro.Runtime do
   end
 
   defp focusable_entry?(_entry), do: false
+
+  # Native hosts encode right-click context menu selections and file drops over
+  # VITRO_EVENT_TEXT_CHANGED using an ASCII Unit Separator (\x1F) prefix so the
+  # C ABI v1 wire format stays unchanged while Runtime routes them semantically.
+  defp prepare_event_dispatch(
+         %Event{type: :text_changed, data: %{text: "\x1Fvitro_ctx:" <> item}} = event
+       ) do
+    {:on_context_menu, %{event | data: Map.put(event.data, :item, item)}}
+  end
+
+  defp prepare_event_dispatch(
+         %Event{type: :text_changed, data: %{text: "\x1Fvitro_drop:" <> rest}} = event
+       ) do
+    paths = String.split(rest, "\n", trim: true)
+    {:on_file_drop, %{event | data: Map.put(event.data, :paths, paths)}}
+  end
+
+  defp prepare_event_dispatch(%Event{} = event) do
+    {event_handler_key(event), event}
+  end
 
   defp event_handler_key(%Event{type: :pointer_down}), do: :on_click
   defp event_handler_key(%Event{type: :text_changed}), do: :on_change

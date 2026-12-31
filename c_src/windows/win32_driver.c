@@ -101,9 +101,12 @@ struct vitro_win32_node {
     int max_lines;
     bool is_secure;
     bool is_disabled;
+    bool is_multiline;
     int max_length;
+    wchar_t *placeholder_text;
     wchar_t *a11y_label;
     bool has_explicit_title;
+    HICON hicon;
 
     /* Image / Symbol */
     HBITMAP hbitmap;
@@ -559,6 +562,48 @@ static const wchar_t *pick_win32_symbol_font(HDC hdc, bool *is_icon_font) {
     }
     *is_icon_font = false;
     return L"Segoe UI Symbol";
+}
+
+static wchar_t *normalize_lf_to_crlf(const wchar_t *src) {
+    if (src == NULL) {
+        return dup_wide_literal(L"");
+    }
+    size_t len = wcslen(src);
+    size_t extra = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == L'\n' && (i == 0 || src[i - 1] != L'\r')) {
+            extra++;
+        }
+    }
+    wchar_t *out = (wchar_t *)malloc((len + extra + 1) * sizeof(wchar_t));
+    if (out == NULL) {
+        return NULL;
+    }
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == L'\n' && (i == 0 || src[i - 1] != L'\r')) {
+            out[j++] = L'\r';
+        }
+        out[j++] = src[i];
+    }
+    out[j] = L'\0';
+    return out;
+}
+
+static void strip_crlf_in_place(wchar_t *buf) {
+    if (buf == NULL) {
+        return;
+    }
+    size_t r = 0;
+    size_t w = 0;
+    while (buf[r] != L'\0') {
+        if (buf[r] == L'\r' && buf[r + 1] == L'\n') {
+            r++;
+            continue;
+        }
+        buf[w++] = buf[r++];
+    }
+    buf[w] = L'\0';
 }
 
 static vitro_win32_node_t *find_node(vitro_win32_driver_t *driver, uint32_t node_id) {
@@ -1314,6 +1359,9 @@ static LRESULT CALLBACK vitro_node_wnd_proc(
                         wchar_t *wbuf = (wchar_t *)malloc((size_t)(len + 1) * sizeof(wchar_t));
                         if (wbuf != NULL) {
                             GetWindowTextW(child_hwnd, wbuf, len + 1);
+                            if (child->is_multiline) {
+                                strip_crlf_in_place(wbuf);
+                            }
                             int utf8_len = WideCharToMultiByte(
                                 CP_UTF8, 0, wbuf, -1, NULL, 0, NULL, NULL
                             );
@@ -1551,10 +1599,20 @@ static void handle_create_node(
             node->bg_color = (vitro_rgba_t){255, 255, 255, 255};
             node->frame_w = 800.0f;
             node->frame_h = 600.0f;
+
+            wchar_t default_title[256];
+            DWORD title_len = GetEnvironmentVariableW(
+                L"VITRO_APP_NAME",
+                default_title,
+                (DWORD)(sizeof(default_title) / sizeof(default_title[0]))
+            );
+            const wchar_t *win_title =
+                (title_len > 0U && title_len < 256U) ? default_title : L"Vitro";
+
             node->hwnd = CreateWindowExW(
                 0,
                 L"VitroNodeWindow",
-                L"Vitro",
+                win_title,
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -1565,6 +1623,22 @@ static void handle_create_node(
                 driver->hinstance,
                 NULL
             );
+            if (node->hwnd != NULL) {
+                wchar_t icon_path[MAX_PATH];
+                DWORD icon_len = GetEnvironmentVariableW(
+                    L"VITRO_APP_ICON", icon_path, (DWORD)MAX_PATH
+                );
+                if (icon_len > 0U && icon_len < (DWORD)MAX_PATH) {
+                    HICON hicon = (HICON)LoadImageW(
+                        NULL, icon_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE
+                    );
+                    if (hicon != NULL) {
+                        node->hicon = hicon;
+                        SendMessageW(node->hwnd, WM_SETICON, ICON_BIG, (LPARAM)hicon);
+                        SendMessageW(node->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hicon);
+                    }
+                }
+            }
             break;
         }
         case VITRO_PRIM_VIEW:
@@ -1635,6 +1709,101 @@ static void handle_create_node(
 
     node->next = driver->nodes_head;
     driver->nodes_head = node;
+}
+
+static LRESULT CALLBACK edit_subclass_proc(
+    HWND hwnd,
+    UINT msg,
+    WPARAM wparam,
+    LPARAM lparam
+);
+
+static void rebuild_win32_edit_control(vitro_win32_node_t *node, bool multiline) {
+    if (node == NULL || node->primitive != VITRO_PRIM_TEXT_INPUT || node->driver == NULL) {
+        return;
+    }
+    if (node->is_multiline == multiline && node->hwnd != NULL) {
+        return;
+    }
+
+    wchar_t *saved_text = NULL;
+    if (node->hwnd != NULL) {
+        int cur_len = GetWindowTextLengthW(node->hwnd);
+        saved_text = (wchar_t *)malloc((size_t)(cur_len + 1) * sizeof(wchar_t));
+        if (saved_text != NULL) {
+            GetWindowTextW(node->hwnd, saved_text, cur_len + 1);
+            if (node->is_multiline) {
+                strip_crlf_in_place(saved_text);
+            }
+        }
+        if (node->orig_edit_proc != NULL) {
+            SetWindowLongPtrW(node->hwnd, GWLP_WNDPROC, (LONG_PTR)node->orig_edit_proc);
+            node->orig_edit_proc = NULL;
+        }
+        SetWindowLongPtrW(node->hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(node->hwnd);
+        node->hwnd = NULL;
+    }
+
+    node->is_multiline = multiline;
+
+    HWND host_parent = (node->parent_hwnd != NULL) ? node->parent_hwnd : HWND_MESSAGE;
+    UINT dpi = get_hwnd_dpi(host_parent);
+    int px_x = dip_to_px(node->frame_x, dpi);
+    int px_y = dip_to_px(node->frame_y, dpi);
+    int px_w = dip_to_px(node->frame_w, dpi);
+    int px_h = dip_to_px(node->frame_h, dpi);
+
+    DWORD style = WS_CHILD | (node->visible ? WS_VISIBLE : 0);
+    if (multiline) {
+        style |= ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL;
+    } else {
+        style |= ES_AUTOHSCROLL;
+    }
+
+    wchar_t *init_text = multiline
+        ? normalize_lf_to_crlf(saved_text ? saved_text : L"")
+        : dup_wide_literal(saved_text ? saved_text : L"");
+
+    node->hwnd = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        L"EDIT",
+        init_text ? init_text : L"",
+        style,
+        px_x,
+        px_y,
+        px_w,
+        px_h,
+        host_parent,
+        NULL,
+        node->driver->hinstance,
+        NULL
+    );
+
+    free(init_text);
+    free(saved_text);
+
+    if (node->hwnd != NULL) {
+        SetWindowLongPtrW(node->hwnd, GWLP_USERDATA, (LONG_PTR)node);
+        node->orig_edit_proc = (WNDPROC)SetWindowLongPtrW(
+            node->hwnd, GWLP_WNDPROC, (LONG_PTR)edit_subclass_proc
+        );
+        if (node->hfont != NULL) {
+            SendMessageW(node->hwnd, WM_SETFONT, (WPARAM)node->hfont, TRUE);
+        }
+        if (node->is_disabled) {
+            EnableWindow(node->hwnd, FALSE);
+        }
+        if (!node->is_multiline && node->is_secure) {
+            SendMessageW(node->hwnd, EM_SETPASSWORDCHAR, L'*', 0);
+        }
+        if (node->max_length >= 0) {
+            SendMessageW(node->hwnd, EM_SETLIMITTEXT, (WPARAM)node->max_length, 0);
+        }
+        if (!node->is_multiline && node->placeholder_text != NULL) {
+            SendMessageW(node->hwnd, EM_SETCUEBANNER, FALSE, (LPARAM)node->placeholder_text);
+        }
+    }
 }
 
 static void apply_common_win32_prop(
@@ -1734,6 +1903,15 @@ static void handle_update_props(
     bool paint_dirty = false;
     bool scroll_dirty = false;
 
+    if (node->primitive == VITRO_PRIM_TEXT_INPUT) {
+        for (uint16_t i = 0; i < count; i++) {
+            if (key_equals(&props[i], "multiline")) {
+                bool ml = bool_from_val(&props[i].value, false);
+                rebuild_win32_edit_control(node, ml);
+            }
+        }
+    }
+
     for (uint16_t i = 0; i < count; i++) {
         const vitro_prop_t *p = &props[i];
 
@@ -1745,6 +1923,28 @@ static void handle_update_props(
                     SetWindowTextW(node->hwnd, t);
                     free(t);
                 }
+            } else if (key_equals(p, "app_name")) {
+                wchar_t *name = dup_wide_from_val(&p->value);
+                if (name != NULL && name[0] != L'\0' && !node->has_explicit_title) {
+                    SetWindowTextW(node->hwnd, name);
+                }
+                free(name);
+            } else if (key_equals(p, "app_icon")) {
+                wchar_t *icon = dup_wide_from_val(&p->value);
+                if (icon != NULL && icon[0] != L'\0') {
+                    HICON hicon = (HICON)LoadImageW(
+                        NULL, icon, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE
+                    );
+                    if (hicon != NULL) {
+                        if (node->hicon != NULL) {
+                            DestroyIcon(node->hicon);
+                        }
+                        node->hicon = hicon;
+                        SendMessageW(node->hwnd, WM_SETICON, ICON_BIG, (LPARAM)hicon);
+                        SendMessageW(node->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hicon);
+                    }
+                }
+                free(icon);
             } else if (key_equals(p, "resizable")) {
                 LONG_PTR style = GetWindowLongPtrW(node->hwnd, GWL_STYLE);
                 if (bool_from_val(&p->value, true)) {
@@ -1828,16 +2028,41 @@ static void handle_update_props(
                 break;
             }
             case VITRO_PRIM_TEXT_INPUT: {
-                if (key_equals(p, "value") && node->hwnd != NULL) {
+                if (key_equals(p, "multiline")) {
+                    /* Handled in pre-pass before value/placeholder/secure. */
+                } else if (key_equals(p, "value") && node->hwnd != NULL) {
                     wchar_t *v = dup_wide_from_val(&p->value);
-                    node->suppress_change = true;
-                    SetWindowTextW(node->hwnd, v ? v : L"");
-                    node->suppress_change = false;
+                    wchar_t *target = node->is_multiline
+                        ? normalize_lf_to_crlf(v ? v : L"")
+                        : dup_wide_literal(v ? v : L"");
                     free(v);
+                    if (target != NULL) {
+                        int cur_len = GetWindowTextLengthW(node->hwnd);
+                        wchar_t *cur = (wchar_t *)malloc((size_t)(cur_len + 1) * sizeof(wchar_t));
+                        bool same = false;
+                        if (cur != NULL) {
+                            GetWindowTextW(node->hwnd, cur, cur_len + 1);
+                            same = (wcscmp(cur, target) == 0);
+                            free(cur);
+                        }
+                        if (!same) {
+                            node->suppress_change = true;
+                            SetWindowTextW(node->hwnd, target);
+                            node->suppress_change = false;
+                        }
+                        free(target);
+                    }
                 } else if (key_equals(p, "placeholder") && node->hwnd != NULL) {
-                    wchar_t *ph = dup_wide_from_val(&p->value);
-                    SendMessageW(node->hwnd, EM_SETCUEBANNER, FALSE, (LPARAM)(ph ? ph : L""));
-                    free(ph);
+                    free(node->placeholder_text);
+                    node->placeholder_text = dup_wide_from_val(&p->value);
+                    if (!node->is_multiline) {
+                        SendMessageW(
+                            node->hwnd,
+                            EM_SETCUEBANNER,
+                            FALSE,
+                            (LPARAM)(node->placeholder_text ? node->placeholder_text : L"")
+                        );
+                    }
                 } else if (key_equals(p, "font_family")) {
                     free(node->font_family);
                     node->font_family = dup_wide_from_val(&p->value);
@@ -1850,8 +2075,10 @@ static void handle_update_props(
                     font_dirty = true;
                 } else if (key_equals(p, "secure") && node->hwnd != NULL) {
                     node->is_secure = bool_from_val(&p->value, false);
-                    SendMessageW(node->hwnd, EM_SETPASSWORDCHAR, node->is_secure ? L'*' : 0, 0);
-                    InvalidateRect(node->hwnd, NULL, TRUE);
+                    if (!node->is_multiline) {
+                        SendMessageW(node->hwnd, EM_SETPASSWORDCHAR, node->is_secure ? L'*' : 0, 0);
+                        InvalidateRect(node->hwnd, NULL, TRUE);
+                    }
                 } else if (key_equals(p, "disabled") && node->hwnd != NULL) {
                     node->is_disabled = bool_from_val(&p->value, false);
                     EnableWindow(node->hwnd, node->is_disabled ? FALSE : TRUE);
@@ -2098,8 +2325,12 @@ static void handle_destroy_node(vitro_win32_driver_t *driver, uint32_t node_id) 
             if (victim->hbitmap != NULL) {
                 DeleteObject(victim->hbitmap);
             }
+            if (victim->hicon != NULL) {
+                DestroyIcon(victim->hicon);
+            }
             free(victim->font_family);
             free(victim->text_content);
+            free(victim->placeholder_text);
             free(victim->a11y_label);
             free(victim->symbol_glyph);
             free(victim->symbol_fallback_glyph);

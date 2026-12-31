@@ -216,6 +216,46 @@ static int run_alert(int argc, const char *argv[]) {
     return 1;
 }
 
+static int run_notify(int argc, const char *argv[]) {
+    NSString *title = nil;
+    NSString *body = @"";
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
+            title = nsstring_from_arg(argv[++i]);
+        } else if (strcmp(argv[i], "--body") == 0 && i + 1 < argc) {
+            body = nsstring_from_arg(argv[++i]);
+        } else {
+            fprintf(stderr, "unknown or incomplete notify option: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    if (title == nil) {
+        fprintf(stderr, "notify requires --title\n");
+        return 2;
+    }
+
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    task.arguments = @[
+        @"-e", @"on run argv",
+        @"-e", @"display notification (item 2 of argv) with title (item 1 of argv)",
+        @"-e", @"end run",
+        title,
+        body
+    ];
+
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        fprintf(stderr, "notify failed: %s\n",
+                err ? err.localizedDescription.UTF8String : "launch error");
+        return 1;
+    }
+    [task waitUntilExit];
+    return (task.terminationStatus == 0) ? 0 : 1;
+}
+
 int main(int argc, const char *argv[]) {
     if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
         printf("vitro_macos_dialogs 1\n");
@@ -224,12 +264,13 @@ int main(int argc, const char *argv[]) {
     }
 
     if (argc < 2) {
-        fprintf(stderr, "usage: vitro_macos_dialogs [--version | open | save | alert ...]\n");
+        fprintf(stderr,
+                "usage: vitro_macos_dialogs [--version | open | save | alert | notify ...]\n");
         return 2;
     }
 
     /* ARC + top-level autoreleasepool manage the synchronous modal panel lifecycle across
-     * open/save/alert subcommands until process exit. */
+     * open/save/alert/notify subcommands until process exit. */
     @autoreleasepool {
         if (strcmp(argv[1], "open") == 0) {
             return run_open_panel(argc, argv);
@@ -239,6 +280,9 @@ int main(int argc, const char *argv[]) {
         }
         if (strcmp(argv[1], "alert") == 0) {
             return run_alert(argc, argv);
+        }
+        if (strcmp(argv[1], "notify") == 0) {
+            return run_notify(argc, argv);
         }
 
         fprintf(stderr, "unknown subcommand: %s\n", argv[1]);

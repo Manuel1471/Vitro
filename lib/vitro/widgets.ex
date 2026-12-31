@@ -835,6 +835,52 @@ defmodule Vitro.Widgets do
     UI.stack(container_opts, children)
   end
 
+  @doc """
+  Renders a themed multi-line text area backed by `Vitro.UI.text_area/1`.
+
+  Options:
+  - `:rows` - visible row hint used to calculate default height (default `4`)
+  - `:value` - initial/controlled text content
+  - `:placeholder` - placeholder string shown when empty
+  - `:on_change` - event tag dispatched on text edits
+  - `:disabled` - boolean (default `false`)
+  - `:theme` - `%Vitro.Theme{}` (default `Vitro.Theme.light/0`)
+  - `:key` - optional reconciliation key
+  """
+  @spec text_area(keyword() | map()) :: Node.t()
+  def text_area(opts \\ []) do
+    opts = to_map(opts)
+    theme = get_theme(opts)
+    rows = max(1, Map.get(opts, :rows, 4))
+    font_size = Map.get(opts, :font_size, Theme.font_size(theme, :md))
+    padding = Map.get(opts, :padding, Theme.space(theme, :sm))
+    disabled? = Map.get(opts, :disabled, false)
+    default_height = max(72.0, rows * (font_size * 1.45) + Theme.space(theme, :sm) * 2.0)
+
+    defaults = %{
+      multiline: true,
+      height: default_height,
+      padding: padding,
+      font_size: font_size,
+      color: Theme.color(theme, :text),
+      placeholder_color: Theme.color(theme, :text_muted),
+      background_color: Theme.color(theme, :surface),
+      border_color: Theme.color(theme, :border),
+      border_width: 1.0,
+      border_radius: Theme.radius(theme, :md),
+      focus_ring_color: Theme.color(theme, :focus_ring),
+      opacity: if(disabled?, do: 0.6, else: 1.0)
+    }
+
+    node_opts =
+      opts
+      |> drop_widget_opts([])
+      |> merge_defaults(defaults)
+      |> Map.put(:multiline, true)
+
+    UI.text_area(node_opts)
+  end
+
   # --- Private Helpers ---
 
   defp get_theme(opts) do
