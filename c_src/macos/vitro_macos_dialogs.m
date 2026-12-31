@@ -1,8 +1,21 @@
+/*
+ * vitro_macos_dialogs.m — Short-lived CLI helper (`priv/vitro_macos_dialogs`) presenting native
+ * macOS `NSOpenPanel`, `NSSavePanel`, and `NSAlert` modals and printing results to stdout.
+ *
+ * Threading model: Single-threaded on the AppKit main thread; runs one synchronous `runModal`
+ * call and exits immediately (0 = confirmed, 1 = cancelled, 2 = invalid CLI usage).
+ *
+ * Memory ownership: Compiled under ARC; all Cocoa panels and strings live inside `main`'s
+ * `@autoreleasepool` and are released automatically when the process exits.
+ */
+
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdio.h>
 #include <string.h>
 
+/* Use Accessory activation so the transient helper brings modal panels to the foreground without
+ * flashing a persistent Dock icon. */
 static void activate_app_for_modal(void) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -215,6 +228,8 @@ int main(int argc, const char *argv[]) {
         return 2;
     }
 
+    /* ARC + top-level autoreleasepool manage the synchronous modal panel lifecycle across
+     * open/save/alert subcommands until process exit. */
     @autoreleasepool {
         if (strcmp(argv[1], "open") == 0) {
             return run_open_panel(argc, argv);

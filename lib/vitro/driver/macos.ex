@@ -151,6 +151,8 @@ defmodule Vitro.Driver.MacOS do
   end
 
   def handle_call({:apply_batch, batch_iodata}, _from, %{port: port} = state) do
+    # Pass iodata directly to Port.command/2 so the BEAM writes scatter-gather
+    # iovecs over the {:packet, 4} port without flattening binaries in Elixir.
     try do
       true = Port.command(port, batch_iodata)
       {:reply, :ok, state}
@@ -165,6 +167,8 @@ defmodule Vitro.Driver.MacOS do
   end
 
   def handle_call({:measure_text, queries}, _from, state) do
+    # Prefer the lock-free ETS/atomics Cache when configured; only call the
+    # CoreText NIF directly when running uncached.
     reply =
       case state.text_cache do
         nil ->
@@ -259,6 +263,8 @@ defmodule Vitro.Driver.MacOS do
 
   defp maybe_open_host(true, host_path, cli_args) do
     if File.regular?(host_path) do
+      # {:packet, 4} frames both outbound batches and inbound events with a
+      # 4-byte Big-Endian length header matching c_src/vitro_protocol.c.
       base_opts = [:binary, {:packet, 4}, :exit_status]
       port_opts = if cli_args == [], do: base_opts, else: base_opts ++ [args: cli_args]
 

@@ -143,6 +143,8 @@ defmodule Vitro.UI do
   defp split_container_args(%Node{} = child, []), do: {[], [child]}
 
   defp split_container_args(children, []) when is_list(children) do
+    # Distinguish child node lists from empty/keyword option lists so callers
+    # can omit opts (e.g. `column([text("Hi")])`).
     if node_list?(children) do
       {[], children}
     else
@@ -156,6 +158,7 @@ defmodule Vitro.UI do
   defp node_or_node_list?(list) when is_list(list), do: node_list?(list)
   defp node_or_node_list?(_), do: false
 
+  # Skip leading nils produced by conditional UI expressions (`if cond?, do: node`).
   defp node_list?([%Node{} | _]), do: true
   defp node_list?([nil | rest]), do: node_list?(rest)
   defp node_list?(_), do: false

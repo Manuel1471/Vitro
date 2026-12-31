@@ -1,3 +1,15 @@
+/*
+ * vitro_macos_host.m — Standalone macOS GUI host binary (`priv/vitro_macos_host`) bridging an
+ * Elixir `{:packet, 4}` Port over stdin/stdout to `VitroAppKitDriver`.
+ *
+ * Threading model: AppKit runs on the main thread; a high-QoS GCD queue reads length-prefixed
+ * batches from stdin and dispatches `vitro_appkit_apply_batch` synchronously onto the main queue.
+ * Outbound event writes to stdout are serialized via `stdout_lock`.
+ *
+ * Memory ownership: Compiled under ARC; batch buffers allocated by the stdin reader are handed
+ * off zero-copy to `NSData` (`freeWhenDone:YES`) before crossing onto the main queue.
+ */
+
 #import <Cocoa/Cocoa.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -57,6 +69,8 @@ static void host_event_callback(const vitro_event_t *ev, void *userdata) {
     }
     vitro_host_ctx_t *ctx = (vitro_host_ctx_t *)userdata;
 
+    /* Encode the 4-byte Big-Endian length prefix and payload into one contiguous buffer before
+     * taking stdout_lock so the Port pipe sees an atomic frame rather than interleaved writes. */
     uint8_t stack_buf[4U + VITRO_HOST_EVENT_STACK_BUF];
     uint8_t *frame = stack_buf;
     size_t payload_cap = VITRO_HOST_EVENT_STACK_BUF;
@@ -189,6 +203,8 @@ int main(int argc, const char *argv[]) {
             [[VitroAppKitDriver alloc] initWithEventCallback:host_event_callback
                                                      userdata:&ctx];
 
+        /* Read blocking `{:packet, 4}` frames off the main run loop, then dispatch_sync to the main
+         * queue to apply backpressure on the Elixir Port until AppKit finishes the batch. */
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
             for (;;) {
                 uint8_t hdr[4];

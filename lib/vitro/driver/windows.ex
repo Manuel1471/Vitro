@@ -158,6 +158,8 @@ defmodule Vitro.Driver.Windows do
   end
 
   def handle_call({:apply_batch, batch_iodata}, _from, %{port: port} = state) do
+    # Pass iodata directly to Port.command/2 so the BEAM writes scatter-gather
+    # iovecs over the {:packet, 4} port without flattening binaries in Elixir.
     try do
       true = Port.command(port, batch_iodata)
       {:reply, :ok, state}
@@ -266,6 +268,8 @@ defmodule Vitro.Driver.Windows do
 
   defp maybe_open_host(true, host_path, cli_args) do
     if File.regular?(host_path) do
+      # {:packet, 4} frames both outbound batches and inbound events with a
+      # 4-byte Big-Endian length header matching the native host wire protocol.
       base_opts = [:binary, {:packet, 4}, :exit_status]
       port_opts = if cli_args == [], do: base_opts, else: base_opts ++ [args: cli_args]
 

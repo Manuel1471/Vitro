@@ -42,6 +42,11 @@ defmodule Vitro.Desktop do
 
       @behaviour Vitro.Desktop.Clipboard
 
+      @doc """
+      Starts an in-memory clipboard GenServer.
+
+      Accepts `:name` and `:initial` (default `""`).
+      """
       @spec start_link(keyword()) :: GenServer.on_start()
       def start_link(opts \\ []) when is_list(opts) do
         {gen_opts, init_opts} =
@@ -142,6 +147,12 @@ defmodule Vitro.Desktop do
       @type dialog_kind :: :open_file | :save_file | :alert
       @type configured_response :: term() | (map() -> term())
 
+      @doc """
+      Starts an in-memory dialogs GenServer.
+
+      Accepts `:name`, `:responses`, or per-kind response/queue options
+      (`:open_file`, `:save_file`, `:alert`).
+      """
       @spec start_link(keyword()) :: GenServer.on_start()
       def start_link(opts \\ []) when is_list(opts) do
         {gen_opts, init_opts} =
@@ -212,6 +223,10 @@ defmodule Vitro.Desktop do
         GenServer.call(server, {:invoke, :alert, normalize_opts(opts)})
       end
 
+      @doc """
+      Records an alert invocation with explicit `title` and `opts`, returning the
+      configured mock response.
+      """
       @spec alert(GenServer.server(), String.t(), Vitro.Desktop.Dialogs.dialog_opts()) ::
               Vitro.Desktop.Dialogs.alert_result()
       def alert(server, title, opts)
@@ -334,6 +349,10 @@ defmodule Vitro.Desktop do
       @spec open_file() :: Vitro.Desktop.Dialogs.open_result()
       def open_file, do: open_file(__MODULE__, [])
 
+      @doc """
+      Opens a native macOS file (or directory) chooser dialog with `opts` (or
+      against `server`).
+      """
       @spec open_file(term() | Vitro.Desktop.Dialogs.dialog_opts()) ::
               Vitro.Desktop.Dialogs.open_result()
       def open_file(opts) when is_list(opts) or is_map(opts), do: open_file(__MODULE__, opts)
@@ -363,6 +382,9 @@ defmodule Vitro.Desktop do
       @spec save_file() :: Vitro.Desktop.Dialogs.save_result()
       def save_file, do: save_file(__MODULE__, [])
 
+      @doc """
+      Opens a native macOS save-file dialog with `opts` (or against `server`).
+      """
       @spec save_file(term() | Vitro.Desktop.Dialogs.dialog_opts()) ::
               Vitro.Desktop.Dialogs.save_result()
       def save_file(opts) when is_list(opts) or is_map(opts), do: save_file(__MODULE__, opts)
@@ -407,6 +429,9 @@ defmodule Vitro.Desktop do
         end
       end
 
+      @doc """
+      Displays a native macOS alert dialog with explicit `title` and `opts`.
+      """
       @spec alert(term(), String.t(), Vitro.Desktop.Dialogs.dialog_opts()) ::
               Vitro.Desktop.Dialogs.alert_result()
       def alert(server, title, opts)
@@ -556,6 +581,9 @@ defmodule Vitro.Desktop do
       end
 
       defp run_open_dialog(opts_map) do
+        # Prefer the compiled Cocoa helper (priv/vitro_macos_dialogs) for native
+        # NSOpenPanel UX without AppleScript automation prompts, falling back
+        # to osascript when the native binary is absent.
         case native_helper_path() do
           bin when is_binary(bin) ->
             with {:ok, args} <- build_open_helper_args(opts_map) do
@@ -670,6 +698,7 @@ defmodule Vitro.Desktop do
       end
 
       defp run_native_helper(bin, args) do
+        # vitro_macos_dialogs signals user cancellation via exit status 1.
         case System.cmd(bin, args, stderr_to_stdout: true) do
           {output, 0} -> {:ok, output}
           {_output, 1} -> :cancel
@@ -931,6 +960,7 @@ defmodule Vitro.Desktop do
 
   @doc false
   def __check_no_nul__(text) do
+    # POSIX argv and AppleScript literals truncate or fail on embedded NUL bytes.
     if :binary.match(text, <<0>>) == :nomatch do
       :ok
     else

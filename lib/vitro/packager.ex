@@ -67,6 +67,9 @@ defmodule Vitro.Packager do
           dry_run: boolean()
         }
 
+  # Cap schedulers/dirty pools for single-window desktop workloads, disable
+  # scheduler busy-waiting (+sbwt none) for near-zero idle CPU wakeups, and
+  # bound allocator carriers (+MMscs/+MHlmbcs/+MBlmbcs + aobf) to minimize RSS.
   @desktop_vm_args "+S 2:2 +SDcpu 1:1 +SDio 1 +sbwt none +sbwtdcpu none +sbwtdio none +MMscs 16 +MHlmbcs 256 +MBlmbcs 256 +MBas aobf +MEas aobf"
 
   @doc """
@@ -298,6 +301,8 @@ defmodule Vitro.Packager do
 
   # --- Planning & Execution ---
 
+  # Separate pure bundle planning from filesystem writes so `dry_run: true`
+  # inspects the exact target layout without side effects.
   defp plan_bundle(%Config{target: :macos} = cfg) do
     slug = slugify(cfg.name)
     bundle_name = "#{sanitize_filename(cfg.name)}.app"

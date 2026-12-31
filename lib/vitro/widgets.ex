@@ -562,6 +562,8 @@ defmodule Vitro.Widgets do
   def modal(open?, opts_or_children \\ [], children \\ [])
 
   def modal(false, opts_or_children, _children) do
+    # Emit a zero-size hidden placeholder rather than nil so positional
+    # reconciliation keeps sibling indices stable across open/close toggles.
     opts =
       case opts_or_children do
         list when is_list(list) -> if(node_list?(list), do: %{}, else: to_map(list))
@@ -888,10 +890,12 @@ defmodule Vitro.Widgets do
   defp to_map(opts) when is_list(opts), do: Map.new(opts)
 
   defp drop_widget_opts(opts, extra_keys) do
+    # Strip widget-only options before forwarding remaining layout/style props to Vitro.Node.
     Map.drop(opts, [:theme | extra_keys])
   end
 
   defp merge_defaults(opts, defaults) do
+    # Caller-supplied layout/style overrides take precedence over widget defaults.
     Map.merge(defaults, opts)
   end
 

@@ -178,6 +178,8 @@ defmodule Vitro.Runtime do
     text_cache_handle = if text_cache != nil, do: Cache.handle(text_cache), else: nil
     frame_interval_ms = Keyword.get(opts, :frame_interval_ms, 0)
 
+    # Each component lives in its own supervised GenServer so a component crash
+    # restarts only that subtree without terminating siblings or the main window.
     {:ok, component_sup} =
       DynamicSupervisor.start_link(
         strategy: :one_for_one,
@@ -284,6 +286,8 @@ defmodule Vitro.Runtime do
   end
 
   def handle_info({:vitro_component_dirty, comp_id}, state) do
+    # Synchronous dispatch_event/3 already dirtied this component for the current
+    # cycle; consume its matching async notification to prevent a duplicate render.
     case Map.get(state.suppressed_dirty, comp_id, 0) do
       n when n > 0 ->
         suppressed =
@@ -394,6 +398,7 @@ defmodule Vitro.Runtime do
 
   defp apply_event_side_effects(state, %Event{type: :key_down, data: data}) do
     case Map.get(data, :key_code) do
+      # macOS NSEvent reports Tab as virtual keyCode 48; other drivers report ASCII 9.
       code when code in [48, 9] ->
         modifiers = Map.get(data, :modifiers) || 0
         direction = if Bitwise.band(modifiers, 1) != 0, do: :prev, else: :next
@@ -557,6 +562,8 @@ defmodule Vitro.Runtime do
   end
 
   defp maybe_schedule_flush(%{flush_timer: nil, frame_interval_ms: ms} = state) when ms > 0 do
+    # Tag the timer with a unique ref so a message already queued before cancel_timer/1
+    # cannot trigger a stale flush later.
     token = make_ref()
     timer_ref = Process.send_after(self(), {:flush_frame, token}, ms)
     %{state | flush_timer: {token, timer_ref}}
@@ -603,6 +610,8 @@ defmodule Vitro.Runtime do
     {reconciler, ops, dirty_layout_ids, _event_map} =
       Reconciler.reconcile(state.reconciler, resolved_tree)
 
+    # O(1) skip for pure Vitro.App trees: with no mounted ComponentServers, every
+    # node belongs to the root app so there is no per-node ownership map to build.
     node_owners =
       if map_size(state.components) == 0 do
         %{}
@@ -784,6 +793,8 @@ defmodule Vitro.Runtime do
   end
 
   defp render_component_subtree(state, comp_id, nil, _props) do
+    # While DynamicSupervisor is restarting a crashed component, keep showing its
+    # last rendered subtree (or an empty view) until :vitro_component_ready arrives.
     fallback =
       case Map.get(state.component_cache, comp_id) do
         %{node: cached_node} -> cached_node

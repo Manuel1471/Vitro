@@ -1,3 +1,13 @@
+/*
+ * coretext_measurer.m — macOS CoreText batched text measurer for layout sizing.
+ *
+ * Threading model: Thread-safe across concurrent BEAM scheduler threads; `g_ct_cache_lock`
+ * (`os_unfair_lock`) guards the shared font and paragraph-style LRU caches.
+ *
+ * Memory ownership: Cache slots hold retained `CTFontRef` / `CTParagraphStyleRef` entries.
+ * Cache lookups return a `CFRetain`ed handle that `vitro_measure_single` must `CFRelease`.
+ */
+
 #include "coretext_measurer.h"
 
 #import <CoreFoundation/CoreFoundation.h>
@@ -31,6 +41,8 @@ typedef struct vitro_ct_para_slot {
     CTParagraphStyleRef style;
 } vitro_ct_para_slot_t;
 
+/* Single unfair lock protecting both fixed-size LRU caches (64 fonts, 16 paragraph styles)
+ * and the monotonic `g_ct_cache_clock` used for eviction ordering. */
 static os_unfair_lock g_ct_cache_lock = OS_UNFAIR_LOCK_INIT;
 static vitro_ct_font_slot_t g_ct_font_cache[VITRO_CT_FONT_CACHE_SIZE];
 static vitro_ct_para_slot_t g_ct_para_cache[VITRO_CT_PARA_CACHE_SIZE];
@@ -172,6 +184,7 @@ static CTFontRef vitro_cached_ct_font(
     uint8_t weight
 ) {
     bool is_sys = vitro_is_system_family(family, family_len);
+    /* Bypass the fixed-slot cache for unusually long family names rather than truncating keys. */
     if (!is_sys && family_len > VITRO_CT_FONT_FAMILY_MAX) {
         return vitro_create_ct_font(family, family_len, size, weight);
     }
@@ -197,6 +210,8 @@ static CTFontRef vitro_cached_ct_font(
     }
     os_unfair_lock_unlock(&g_ct_cache_lock);
 
+    /* Create the CoreText font outside g_ct_cache_lock so font-descriptor lookups never block
+     * other scheduler threads; re-check the cache below in case another thread raced us. */
     CTFontRef created = vitro_create_ct_font(family, family_len, size, weight);
     if (created == NULL) {
         return NULL;
@@ -218,6 +233,7 @@ static CTFontRef vitro_cached_ct_font(
             slot->last_used = ++g_ct_cache_clock;
             ret = (CTFontRef)CFRetain(slot->font);
             os_unfair_lock_unlock(&g_ct_cache_lock);
+            /* Release outside the lock so CoreFoundation teardown never stalls lock waiters. */
             CFRelease(created);
             return ret;
         }
@@ -254,6 +270,7 @@ static CTFontRef vitro_cached_ct_font(
     ret = (CTFontRef)CFRetain(created);
     os_unfair_lock_unlock(&g_ct_cache_lock);
 
+    /* Release the evicted slot's font after unlocking to minimize lock hold time. */
     if (evicted != NULL) {
         CFRelease(evicted);
     }
@@ -273,6 +290,7 @@ static CTParagraphStyleRef vitro_cached_ct_paragraph_style(CGFloat min_line_h) {
     }
     os_unfair_lock_unlock(&g_ct_cache_lock);
 
+    /* Construct outside the lock and re-probe after acquiring it to avoid duplicate slots. */
     CTParagraphStyleSetting para_settings[] = {
         {kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &min_line_h}
     };
@@ -320,6 +338,7 @@ static CTParagraphStyleRef vitro_cached_ct_paragraph_style(CGFloat min_line_h) {
     ret = (CTParagraphStyleRef)CFRetain(created);
     os_unfair_lock_unlock(&g_ct_cache_lock);
 
+    /* Release any evicted style outside g_ct_cache_lock. */
     if (evicted != NULL) {
         CFRelease(evicted);
     }
@@ -445,6 +464,8 @@ static void vitro_measure_single(const vitro_text_query_t *q, vitro_text_result_
             }
         }
 
+        /* Pad measured dimensions slightly (+6w, +2h) to match AppKit NSTextField glyph overhang
+         * and prevent single-line labels from wrapping unexpectedly when placed at exact layout width. */
         double raw_w = (double)suggested.width;
         double measured_w = ceil(raw_w) + 6.0;
         if (!unconstrained && raw_w <= (double)max_w && measured_w > (double)max_w) {

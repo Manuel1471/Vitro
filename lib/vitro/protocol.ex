@@ -68,6 +68,7 @@ defmodule Vitro.Protocol do
     case encode_ops(ops, 0, []) do
       {:ok, count, encoded_ops} ->
         if count <= @max_u32 do
+          # Big-Endian header matches the C ABI decoder (c_src/vitro_protocol.c).
           header = <<@magic, @version::8, count::32>>
           {:ok, [header | encoded_ops]}
         else
@@ -302,10 +303,12 @@ defmodule Vitro.Protocol do
 
     cond do
       len <= @inline_binary_threshold ->
+        # Copy small binaries inline to avoid fragmenting the iolist with tiny segments.
         {:ok, [<<key_len::16, key_bin::binary, @val_binary, len::32, val::binary>> | acc]}
 
       len <= @max_u32 ->
-        # Push val then header so :lists.reverse(acc) restores [header, val] zero-copy.
+        # Keep large payloads as separate refc iolist segments for zero-copy Port writes.
+        # Push val then header so :lists.reverse(acc) restores [header, val].
         {:ok, [val, <<key_len::16, key_bin::binary, @val_binary, len::32>> | acc]}
 
       true ->
@@ -339,6 +342,8 @@ defmodule Vitro.Protocol do
 
   # --- Operation Decoding (match-context reusing tail recursion) ---
 
+  # Tail-recursive binary matching keeps a single BEAM match context across the
+  # entire frame without allocating intermediate sub-binaries.
   defp decode_ops(<<@op_create_node, node_id::32, tag::8, rest::binary>>, remaining, acc) do
     case Primitive.from_tag(tag) do
       {:ok, primitive} ->

@@ -306,6 +306,7 @@ defmodule Vitro.Widgets.Advanced do
     days_count = Date.days_in_month(first_day)
 
     dates = for day <- 1..days_count, do: Date.new!(year, month, day)
+    # Pad to a fixed 6x7 (42-cell) grid so month navigation never shifts widget height.
     trailing = max(0, 42 - leading - days_count)
 
     (List.duplicate(nil, leading) ++ dates ++ List.duplicate(nil, trailing))
@@ -743,6 +744,8 @@ defmodule Vitro.Widgets.Advanced do
   defp format_cell(val) when is_binary(val), do: val
   defp format_cell(val), do: to_string(val)
 
+  # Use calendar comparison for Date/DateTime structs because Erlang's `<`
+  # compares structs by internal map-key order rather than chronological order.
   defp compare_values(nil, nil), do: :eq
   defp compare_values(nil, _), do: :gt
   defp compare_values(_, nil), do: :lt

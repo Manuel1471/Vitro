@@ -1,3 +1,14 @@
+/*
+ * appkit_driver.m — macOS AppKit retained-mode UI driver translating Vitro protocol batches into
+ * NSWindow/NSView mutations and emitting native OS events.
+ *
+ * Threading model: Main-thread only; all methods and node-table mutations must run on the AppKit
+ * main queue.
+ *
+ * Memory ownership: Compiled under ARC (`-fobjc-arc`). `_nodes` owns `VitroNodeEntry` instances
+ * and their Cocoa views/windows; custom views hold `weak` back-references to `VitroAppKitDriver`.
+ */
+
 #import "appkit_driver.h"
 #include "../vitro_protocol.h"
 
@@ -6,6 +17,7 @@
 #include <math.h>
 #include <string.h>
 
+/* Resolve QuartzCore symbols dynamically so host binaries don't require `-framework QuartzCore`. */
 static void *vitro_quartzcore_handle(void) {
     static void *handle = NULL;
     static dispatch_once_t onceToken;
@@ -390,6 +402,7 @@ static void vitro_dispatch_key(
     return self;
 }
 
+/* Top-left origin matches the Elixir layout engine's coordinate system. */
 - (BOOL)isFlipped {
     return YES;
 }
@@ -419,6 +432,8 @@ static void vitro_dispatch_key(
     return YES;
 }
 
+/* Treat interactive Views as leaf accessibility buttons so VoiceOver/AX clients route AXPress
+ * through Vitro's existing pointer-down/up event handlers without a separate a11y event type. */
 - (nullable NSArray *)accessibilityChildren {
     return self.vitroA11yInteractive ? @[] : [super accessibilityChildren];
 }
@@ -2290,6 +2305,8 @@ static float vitro_read_f32_be(const uint8_t *p) {
         return;
     }
 
+    /* Elixir emits window-absolute coordinates, whereas NSView.frame is relative to its superview
+     * (except direct window children, whose superview origin is already (0, 0)). */
     CGFloat localX = entry.absX;
     CGFloat localY = entry.absY;
     if (entry.parentId != 0) {
@@ -2303,6 +2320,8 @@ static float vitro_read_f32_be(const uint8_t *p) {
     CGFloat localW = (entry.absW > 0.0 && isfinite(entry.absW)) ? entry.absW : 0.0;
     CGFloat localH = (entry.absH > 0.0 && isfinite(entry.absH)) ? entry.absH : 0.0;
     if (entry.primitive == VITRO_PRIM_TEXT) {
+        /* Add NSTextField framing slack (plus extra width for wider tabular digits) and shift
+         * centered/right-aligned origins so visual text stays aligned with CoreText bounds. */
         VitroTextField *tf = (VitroTextField *)entry.view;
         if (localW > 0.0) {
             CGFloat extraW = 4.0 + (tf.tabularNums ? 10.0 : 0.0);
@@ -2360,6 +2379,7 @@ static float vitro_read_f32_be(const uint8_t *p) {
 
     [self syncFrameForEntry:entry];
 
+    /* Moving a node shifts its absX/absY, so children must recompute parent-relative frames. */
     if (posChanged && entry.childIds.count > 0) {
         for (NSNumber *cid in entry.childIds) {
             VitroNodeEntry *child = _nodes[cid];
@@ -2474,6 +2494,7 @@ static float vitro_read_f32_be(const uint8_t *p) {
 }
 
 - (void)handleCommitBatch {
+    /* Defer showing new windows until commit so initial children, props, and frames are ready. */
     if (_windowsToShow.count > 0) {
         for (VitroNodeEntry *entry in _windowsToShow) {
             if (entry.window != nil && entry.visible) {
@@ -2528,6 +2549,8 @@ static int vitro_driver_op_cb(const vitro_op_t *op, void *userdata) {
 }
 
 - (int)applyBatchBytes:(const uint8_t *)buf length:(size_t)len {
+    /* Drain transient Obj-C allocations per batch and disable implicit CoreAnimation actions so
+     * multi-node layout/frame updates commit atomically without unintended slide animations. */
     @autoreleasepool {
         Class txnCls = vitro_qc_class(@"CATransaction");
         [txnCls begin];
@@ -2775,6 +2798,8 @@ NSImage *vitro_create_app_icon_from_spec(NSString * _Nullable spec) {
     return vitro_create_default_app_icon();
 }
 
+/* Update app/Dock branding dynamically at runtime because `vitro_macos_host` runs as a bare
+ * binary without an Info.plist `.app` bundle. */
 void vitro_apply_app_name(NSString * _Nullable name) {
     NSString *resolved = (name != nil && name.length > 0)
         ? name

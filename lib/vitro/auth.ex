@@ -59,6 +59,8 @@ defmodule Vitro.Auth do
               {String.t(), [String.t()]} | {:error, term()}
       def command_for_os({:unix, :darwin}, url), do: {"open", [url]}
       def command_for_os({:unix, _}, url), do: {"xdg-open", [url]}
+      # Windows `cmd /c start` treats the first quoted arg as a window title,
+      # so pass an empty title "" before the URL.
       def command_for_os({:win32, _}, url), do: {"cmd", ["/c", "start", "", url]}
       def command_for_os(other, _url), do: {:error, {:unsupported_platform, other}}
     end
@@ -73,6 +75,11 @@ defmodule Vitro.Auth do
 
       @behaviour Vitro.Auth.Browser
 
+      @doc """
+      Starts an in-memory browser mock GenServer.
+
+      Accepts `:name` and `:result` (default `:ok`).
+      """
       @spec start_link(keyword()) :: GenServer.on_start()
       def start_link(opts \\ []) when is_list(opts) do
         {gen_opts, init_opts} =
@@ -199,6 +206,8 @@ defmodule Vitro.Auth do
     code = Map.get(params, "code")
 
     cond do
+      # Validate CSRF state before inspecting error/code so forged callbacks
+      # cannot spoof OAuth responses when state does not match.
       is_binary(expected_state) and state != expected_state ->
         {:error, :state_mismatch}
 
@@ -222,6 +231,8 @@ defmodule Vitro.Auth do
   @spec validate_url(String.t()) :: :ok | {:error, term()}
   def validate_url(url) when is_binary(url) do
     cond do
+      # Reject NUL bytes, whitespace, and non-HTTP(S) schemes before passing URLs
+      # to OS launchers (`open`, `xdg-open`, `cmd /c start`).
       url == "" ->
         {:error, :invalid_url}
 

@@ -18,7 +18,10 @@ defmodule Vitro.TextMetrics.Cache do
 
   defmodule Handle do
     @moduledoc """
-    Direct lock-free handle to a `Vitro.TextMetrics.Cache` ETS table and atomics.
+    Lock-free handle to a `Vitro.TextMetrics.Cache` ETS table and `:atomics` counters.
+
+    Passed directly to callers (such as `Vitro.Layout`) so cache hits and metric
+    increments execute in the caller process without GenServer messaging.
     """
 
     defstruct [:table, :atomics, :measurer, :max_entries, :server_pid]
@@ -153,6 +156,7 @@ defmodule Vitro.TextMetrics.Cache do
   def stats(cache) do
     %Handle{table: table, atomics: atomics} = get_handle(cache)
 
+    # Subtract 1 to exclude the internal :__meta__ row stored in the same ETS table.
     %{
       size: max(0, :ets.info(table, :size) - 1),
       hits: :atomics.get(atomics, @hit_slot),
@@ -193,6 +197,7 @@ defmodule Vitro.TextMetrics.Cache do
       end
 
     atomics = :atomics.new(2, signed: false)
+    # Publish handle metadata inside ETS so named caches resolve Handles lock-free.
     :ets.insert(table, {:__meta__, atomics, measurer, max_entries, self()})
 
     handle = %Handle{
@@ -334,6 +339,8 @@ defmodule Vitro.TextMetrics.Cache do
     assemble_results(rest, miss_map, [Map.fetch!(miss_map, key) | acc])
   end
 
+  # Eviction runs serialized in the owning GenServer under safe_fixtable/2 and
+  # protects the just-inserted batch (keep_keys) unless all other entries are gone.
   defp maybe_evict(table, max_entries, server_pid, keep_keys) do
     if :ets.info(table, :size) - 1 > max_entries do
       keep_set =

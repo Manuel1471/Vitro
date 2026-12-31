@@ -154,6 +154,7 @@ defmodule Vitro.Precompiled do
     normalized_expected = expected_hex |> String.trim() |> String.downcase()
 
     with {:ok, actual_hex} <- sha256_file(path) do
+      # Use constant-time comparison after fixed-length hex validation.
       if byte_size(normalized_expected) == 64 and
            :crypto.hash_equals(actual_hex, normalized_expected) do
         :ok
@@ -349,6 +350,8 @@ defmodule Vitro.Precompiled do
     try do
       File.mkdir_p!(staging_dir)
 
+      # Download into an isolated temp directory and verify SHA-256 before
+      # inspecting or extracting the tarball into priv_dir.
       with :ok <- run_downloader(downloader, url, tarball_path),
            :ok <- maybe_verify_checksum(tarball_path, expected_sha256),
            :ok <- extract_tarball(tarball_path, priv_dir, staging_dir) do
@@ -440,6 +443,7 @@ defmodule Vitro.Precompiled do
   end
 
   defp tar_compression_opts(path) do
+    # Sniff gzip magic bytes (0x1F 0x8B) rather than relying on filename extension.
     case File.open(path, [:read, :binary], fn io -> IO.binread(io, 2) end) do
       {:ok, <<0x1F, 0x8B>>} -> [:compressed]
       _ -> []
@@ -447,6 +451,7 @@ defmodule Vitro.Precompiled do
   end
 
   defp validate_tar_entries(entries) do
+    # Guard against path-traversal (Zip-Slip) entries before extracting to disk.
     bad_entry =
       Enum.find(entries, fn entry ->
         path = List.to_string(entry)
@@ -535,6 +540,8 @@ defmodule Vitro.Precompiled do
   end
 
   defp maybe_ssl_http_opts("https://" <> _rest) do
+    # Enforce TLS peer/hostname verification using OS CA certificates via apply/3
+    # so older OTP releases without :public_key.cacerts_get/0 still compile cleanly.
     try do
       cacerts = apply(:public_key, :cacerts_get, [])
       match_fun = apply(:public_key, :pkix_verify_hostname_match_fun, [:https])

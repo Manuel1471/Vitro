@@ -1,3 +1,13 @@
+/*
+ * vitro_protocol.c — Big-Endian binary wire codec for Vitro v1 mutation batches and native events.
+ *
+ * Threading model: Stateless and reentrant; safe to call concurrently from any thread provided
+ * caller-supplied input/output buffers do not alias.
+ *
+ * Memory ownership: Zero-copy batch decoding. String, atom, and binary slices in `vitro_op_t` and
+ * `vitro_prop_t` point directly into the caller's input `buf` and are valid only during `cb`.
+ */
+
 #include "vitro_protocol.h"
 
 #include <math.h>
@@ -56,6 +66,7 @@ static inline bool read_i64(vitro_cursor_t *c, int64_t *out) {
                  ((uint64_t)c->ptr[5] << 16) |
                  ((uint64_t)c->ptr[6] << 8) |
                  (uint64_t)c->ptr[7];
+    /* memcpy avoids strict-aliasing / unaligned-access UB when reinterpreting wire bits. */
     memcpy(out, &u, sizeof(*out));
     c->ptr += 8U;
     c->remaining -= 8U;
@@ -90,9 +101,11 @@ static inline bool read_f64_bits(vitro_cursor_t *c, double *out) {
 }
 
 static inline bool read_bytes(vitro_cursor_t *c, size_t n, const uint8_t **out_ptr) {
+    /* Compare n against c->remaining directly rather than c->ptr + n to avoid pointer overflow. */
     if (n > c->remaining) {
         return false;
     }
+    /* Zero-copy slice into caller's frame; return non-NULL sentinel for empty slices. */
     *out_ptr = (n > 0U) ? c->ptr : (const uint8_t *)"";
     c->ptr += n;
     c->remaining -= n;
@@ -223,7 +236,8 @@ static int decode_update_props(
         return VITRO_ERR_TRUNCATED;
     }
 
-    /* Each property entry requires at least key_len (2) + val_type (1) = 3 bytes. */
+    /* Each property entry requires at least key_len (2) + val_type (1) = 3 bytes; reject
+     * impossible counts before allocating, and keep typical prop lists on the stack. */
     if ((size_t)prop_count * 3U > c->remaining) {
         return VITRO_ERR_TRUNCATED;
     }
@@ -295,6 +309,7 @@ int vitro_protocol_decode_batch(
         return VITRO_ERR_NULL_ARG;
     }
 
+    /* Framing: 3-byte magic "VTR" + 1-byte version + 4-byte Big-Endian op_count. */
     if (len < VITRO_PROTOCOL_HEADER_SIZE) {
         return VITRO_ERR_TRUNCATED;
     }
@@ -354,6 +369,7 @@ int vitro_protocol_decode_batch(
         case VITRO_OP_SET_FRAME: {
             uint32_t node_id = 0;
             float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+            /* Fixed 20-byte payload (node_id + 4 floats): validate once upfront. */
             if (c.remaining < 20U) {
                 return VITRO_ERR_TRUNCATED;
             }
@@ -443,6 +459,7 @@ int vitro_protocol_decode_batch(
         }
     }
 
+    /* Reject trailing garbage so frame length and op payloads must match exactly. */
     if (c.remaining != 0U) {
         return VITRO_ERR_TRAILING_BYTES;
     }
@@ -460,6 +477,7 @@ int vitro_protocol_encode_event(
         return VITRO_ERR_NULL_ARG;
     }
 
+    /* Report required size in *out_len on VITRO_ERR_BUFFER_TOO_SMALL so callers can retry. */
     size_t needed = 0;
 
     switch (ev->type) {
@@ -518,6 +536,7 @@ int vitro_protocol_encode_event(
             return VITRO_ERR_NULL_ARG;
         }
 #if SIZE_MAX <= UINT32_MAX
+        /* Prevent 32-bit size_t wraparound on `9U + (size_t)text_len`. */
         if ((size_t)text_len > SIZE_MAX - 9U) {
             return VITRO_ERR_BUFFER_TOO_SMALL;
         }

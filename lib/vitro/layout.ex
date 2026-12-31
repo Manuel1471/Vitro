@@ -156,6 +156,8 @@ defmodule Vitro.Layout do
   defp prewarm_text_metrics(_root_id, _vw, _vh, %{text_cache: nil, measurer: nil}, _state),
     do: %{}
 
+  # Collect all uncached dirty :text queries across the tree up front so they can
+  # be measured in a single NIF/driver batch instead of per-node FFI round-trips.
   defp prewarm_text_metrics(root_id, vw, vh, ctx, state) do
     if skip_prewarm?(root_id, vw, vh, ctx, state) do
       %{}
@@ -180,6 +182,7 @@ defmodule Vitro.Layout do
     end
   end
 
+  # O(1) skip when the root constraint is unchanged and no dirty node is :text.
   defp skip_prewarm?(root_id, vw, vh, %{dirty: %MapSet{} = dirty, nodes: nodes}, state) do
     Map.get(state.constraints, root_id) == {vw, vh} and
       not Enum.any?(dirty, fn id ->
@@ -457,6 +460,8 @@ defmodule Vitro.Layout do
 
   defp empty_dirty_hit?(_state, _root_id, _vw, _vh, _dirty_ids), do: false
 
+  # Propagate dirty marks up to the root so layout only descends into branches that
+  # contain a dirty node or received updated parent constraints.
   defp build_dirty_ancestors(:all, _nodes_map), do: :all
 
   defp build_dirty_ancestors(%MapSet{} = dirty_ids, nodes_map) do
@@ -497,6 +502,8 @@ defmodule Vitro.Layout do
 
   ## Traversal & O(1) skip/shift
 
+  # Clean subtrees with matching constraints either skip entirely in O(1) or, when
+  # only (x, y) shifted due to an earlier sibling resizing, translate cached frames.
   defp layout_node(id, x, y, avail_w, avail_h, is_root, ctx, acc) do
     is_dirty = ctx.dirty == :all or MapSet.member?(ctx.dirty, id)
 
@@ -1309,6 +1316,8 @@ defmodule Vitro.Layout do
     sum_entry_sizes(rest, sum + size)
   end
 
+  # CSS Flexbox grow/shrink clamping: any item hitting min/max is frozen at its
+  # bound and the remaining free space or deficit is redistributed iteratively.
   defp grow_loop(entries, target_total) do
     {total_grow, frozen_sum, unfrozen_base_sum} = grow_sums(entries, 0.0, 0.0, 0.0)
     remaining_free = target_total - frozen_sum - unfrozen_base_sum

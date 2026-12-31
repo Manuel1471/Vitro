@@ -182,6 +182,8 @@ defmodule Vitro.Driver.Memory do
 
   @impl GenServer
   def handle_call({:apply_batch, binary}, _from, state) do
+    # Apply the full batch against a copy of state.nodes so any mid-batch
+    # invariant error leaves the retained tree and commit history untouched.
     with {:ok, ops} <- Protocol.decode_batch(binary),
          {:ok, new_nodes, commits_rev} <- apply_ops(ops, state.nodes) do
       new_history =
@@ -346,6 +348,7 @@ defmodule Vitro.Driver.Memory do
   end
 
   defp apply_op({:insert_child, parent_id, child_id, index}, nodes, commits_rev) do
+    # Enforce single-parent tree acyclicity before reparenting.
     with {:ok, parent} <- fetch_node(nodes, parent_id),
          {:ok, child} <- fetch_node(nodes, child_id),
          :ok <- check_no_cycle(nodes, parent_id, child) do
@@ -391,6 +394,7 @@ defmodule Vitro.Driver.Memory do
   defp apply_op({:destroy_node, id}, nodes, commits_rev) do
     case Map.fetch(nodes, id) do
       {:ok, node} ->
+        # Detach from parent before removing the subtree so no dangling child ID remains.
         nodes =
           nodes
           |> detach_from_parent(node)

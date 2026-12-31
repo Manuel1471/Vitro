@@ -1,3 +1,14 @@
+/*
+ * vitro_driver.h — Shared C ABI between the Elixir runtime, NIFs, protocol codec, and native drivers.
+ *
+ * Threading model: Defines pure data types and entry points; thread safety depends on the call site
+ * (`vitro_measure_text_batch` is safe from any BEAM scheduler thread, while UI op callbacks run on
+ * the platform UI main thread).
+ *
+ * Memory ownership: All pointer slices inside `vitro_prop_t`, `vitro_val_t`, `vitro_event_t`, and
+ * `vitro_text_query_t` are borrowed views valid only for the synchronous callback or call duration.
+ */
+
 #ifndef VITRO_DRIVER_H
 #define VITRO_DRIVER_H
 

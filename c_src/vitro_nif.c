@@ -1,3 +1,13 @@
+/*
+ * vitro_nif.c — Erlang/Elixir NIF bridge (`Elixir.Vitro.Driver.MacOS.NIF`) for ABI checks,
+ * wire batch validation, and batched CoreText text measurement.
+ *
+ * Threading model: Invoked on BEAM scheduler threads; must remain thread-safe and non-blocking.
+ *
+ * Memory ownership: Inspected `ErlNifBinary` payloads borrow BEAM binary memory for the duration
+ * of the NIF call; dynamic scratch arrays are allocated with `enif_alloc` and freed on exit.
+ */
+
 #include <erl_nif.h>
 #include <math.h>
 #include <stddef.h>
@@ -72,6 +82,8 @@ static ERL_NIF_TERM nif_validate_batch(
         return enif_make_badarg(env);
     }
 
+    /* enif_inspect_binary may leave bin.data == NULL for an empty binary; substitute a valid
+     * sentinel pointer because vitro_protocol_decode_batch rejects NULL `buf`. */
     const uint8_t empty = 0;
     const uint8_t *data = (bin.data != NULL) ? bin.data : &empty;
 
@@ -109,6 +121,8 @@ static ERL_NIF_TERM nif_measure_text_batch(
         );
     }
 
+    /* Fast path: keep typical <= 16-item layout batches on the stack to avoid enif_alloc churn,
+     * spilling to the heap only when a single batch exceeds VITRO_NIF_STACK_QUERIES. */
     vitro_text_query_t stack_queries[VITRO_NIF_STACK_QUERIES];
     vitro_text_result_t stack_results[VITRO_NIF_STACK_QUERIES];
     ERL_NIF_TERM stack_terms[VITRO_NIF_STACK_QUERIES];

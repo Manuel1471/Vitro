@@ -186,6 +186,8 @@ defmodule Vitro.Reconciler do
   defp patch_node(id, %Node{} = new_node, parent_id, acc) do
     old_entry = Map.fetch!(acc.nodes, id)
 
+    # O(1) memo skip: equal non-nil memo keys with matching node type guarantee the
+    # entire subtree is unchanged; only update parent_id if the node was reparented.
     if old_entry.memo != nil and old_entry.memo == new_node.memo and
          old_entry.type == new_node.type do
       if old_entry.parent_id == parent_id do
@@ -261,6 +263,8 @@ defmodule Vitro.Reconciler do
         end
       end)
 
+    # Emit nil for removed props so native drivers reset cleared attributes instead
+    # of retaining stale values from the previous render.
     Enum.reduce(old_visual, changed, fn {k, old_v}, acc ->
       if not Map.has_key?(new_visual, k) and old_v != nil do
         Map.put(acc, k, nil)
@@ -418,7 +422,9 @@ defmodule Vitro.Reconciler do
         end
       end)
     else
-      # General path: keep LIS stationary and place moved/new nodes right after their predecessor.
+      # General path: keep the O(n log n) Longest Increasing Subsequence (LIS) of
+      # surviving children stationary so only moved or newly mounted nodes emit
+      # :insert_child ops, minimizing native view reparenting.
       lis = compute_lis_set(new_children_ids, old_pos)
       new_tuple = List.to_tuple(new_children_ids)
 

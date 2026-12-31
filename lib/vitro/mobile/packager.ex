@@ -21,6 +21,9 @@ defmodule Vitro.Mobile.Packager do
   @default_version "0.1.0"
   @supported_platforms [:ios, :android]
 
+  # iOS forbids writable+executable (W^X) JIT memory pages outside WebKit, so
+  # --disable-jit forces the BEAM into interpreter mode; tight carrier bounds
+  # (+MMscs 8 +MHlmbcs 128 +MBlmbcs 128) and +sbwt none preserve battery & RAM.
   @ios_vm_args "--disable-jit +S 2:2 +SDcpu 1:1 +SDio 1 +sbwt none +sbwtdcpu none +sbwtdio none +MMscs 8 +MHlmbcs 128 +MBlmbcs 128 +MBas aobf +MEas aobf"
   @android_vm_args "+S 2:2 +SDcpu 1:1 +SDio 1 +sbwt none +sbwtdcpu none +sbwtdio none +MMscs 8 +MHlmbcs 128 +MBlmbcs 128 +MBas aobf +MEas aobf"
 
@@ -265,6 +268,7 @@ defmodule Vitro.Mobile.Packager do
             android:label="#{xml_escape(cfg.name)}"
             android:allowBackup="false"
             android:extractNativeLibs="true">
+            <!-- singleTop + configChanges deliver deep links and rotations without restarting the BEAM VM -->
             <activity
                 android:name=".VitroActivity"
                 android:exported="true"

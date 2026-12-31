@@ -80,6 +80,8 @@ defmodule Vitro.Runtime.ComponentServer do
     runtime = Keyword.fetch!(opts, :runtime)
 
     comp_state = mod.init(props)
+    # Notify the runtime on every boot (including supervisor crash restarts) so it
+    # can rebind the new PID without polling.
     send(runtime, {:vitro_component_ready, comp_id, self()})
 
     {:ok,
@@ -97,6 +99,7 @@ defmodule Vitro.Runtime.ComponentServer do
   def handle_call({:render, props}, _from, srv_state) do
     comp_state = srv_state.state
 
+    # Skip calling mod.render/2 when both props and component state are unchanged.
     case srv_state.cached_render do
       {^props, ^comp_state, cached_tree} ->
         {:reply, cached_tree, %{srv_state | props: props}}
@@ -110,6 +113,7 @@ defmodule Vitro.Runtime.ComponentServer do
   def handle_call({:dispatch_event, event_tag, event}, _from, srv_state) do
     new_comp_state = srv_state.module.handle_event(event_tag, event, srv_state.state)
     send(srv_state.runtime, {:vitro_component_dirty, srv_state.id})
+    # Preserve the cached subtree if the event handler left state unchanged.
     cached_render = if new_comp_state == srv_state.state, do: srv_state.cached_render, else: nil
     {:reply, :ok, %{srv_state | state: new_comp_state, cached_render: cached_render}}
   end
