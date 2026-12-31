@@ -205,6 +205,7 @@ defmodule VitroShowcaseApp do
 
   import Vitro.UI
 
+  alias Vitro.Async
   alias Vitro.Canvas
   alias Vitro.DevTools.Overlay
   alias Vitro.DevTools.Profiler
@@ -219,12 +220,15 @@ defmodule VitroShowcaseApp do
   @total_rows 100_000
   @history_limit 30
   @scratchpad_key :showcase_scratchpad
+  @stress_counts [25, 75, 150]
+  @stress_burst_total 500
 
   @tabs [
     {:live, "Live", "Live Telemetry", "waveform.path.ecg"},
     {:data, "100k", "100k Dataset", "tablecells"},
     {:form, "Form", "Forms & Controls", "slider.horizontal.3"},
-    {:otp, "OTP", "OTP & Store", "bolt.shield.fill"}
+    {:otp, "OTP", "OTP & Store", "bolt.shield.fill"},
+    {:stress, "60fps", "60 FPS Stress Lab", "flame.fill"}
   ]
 
   @accent_presets [
@@ -259,7 +263,18 @@ defmodule VitroShowcaseApp do
   def init(opts) do
     viewport = normalize_viewport(Keyword.get(opts, :viewport, {1120.0, 720.0}))
     auto_refresh = Keyword.get(opts, :auto_refresh, true)
-    active_tab = Keyword.get(opts, :active_tab, :live)
+
+    active_tab =
+      case Keyword.fetch(opts, :active_tab) do
+        {:ok, tab} when tab in [:live, :data, :form, :otp, :stress] -> tab
+        _ -> parse_env_tab(System.get_env("VITRO_SHOWCASE_TAB"))
+      end
+
+    devtools_open =
+      case Keyword.fetch(opts, :devtools_open) do
+        {:ok, flag} when is_boolean(flag) -> flag
+        _ -> System.get_env("VITRO_SHOWCASE_DEVTOOLS") == "1"
+      end
 
     store_path =
       Keyword.get_lazy(opts, :store_path, fn ->
@@ -281,11 +296,26 @@ defmodule VitroShowcaseApp do
 
     profiler_ets = :ets.new(:vitro_showcase_profiler, [:set, :public])
     :ets.insert(profiler_ets, {:profiler, Profiler.new(120)})
+
+    :ets.insert(
+      profiler_ets,
+      {:latest_frame, %{total_us: 0, reconcile_us: 0, layout_us: 0, encode_us: 0, driver_us: 0}}
+    )
+
     handler_id = attach_telemetry(self(), profiler_ets)
 
     if auto_refresh do
       Process.send_after(self(), :tick, 1_000)
     end
+
+    stress_running = active_tab == :stress and auto_refresh
+
+    stress_timer_ref =
+      if stress_running do
+        Process.send_after(self(), :stress_tick, 16)
+      else
+        nil
+      end
 
     beam = sample_beam()
     ram_history = seed_ram_history(beam.ram_mb, @history_limit)
@@ -311,7 +341,7 @@ defmodule VitroShowcaseApp do
       active_tab: active_tab,
       theme_mode: :dark,
       accent_color: hd(@accent_presets),
-      devtools_open: false,
+      devtools_open: devtools_open,
       profiler_ets: profiler_ets,
       telemetry_handler_id: handler_id,
       auto_refresh: auto_refresh,
@@ -340,7 +370,20 @@ defmodule VitroShowcaseApp do
       store: store,
       store_path: store_path,
       scratchpad: scratchpad,
-      scratchpad_status: "Synced with Vitro.Store"
+      scratchpad_status: "Synced with Vitro.Store",
+      # Tab 5: 60 FPS GPU Stress Lab
+      stress_running: stress_running,
+      stress_timer_ref: stress_timer_ref,
+      stress_particle_count: 75,
+      stress_particles: generate_particles(75),
+      stress_phase: 0.0,
+      stress_frame: 0,
+      async_runner: nil,
+      async_burst_id: 0,
+      async_total: 0,
+      async_completed: 0,
+      async_running?: false,
+      async_elapsed_ms: 0.0
     }
   end
 
@@ -764,7 +807,7 @@ defmodule VitroShowcaseApp do
         key: :mobile_tab_bar,
         height: 54.0,
         padding: 4.0,
-        gap: 6.0,
+        gap: 4.0,
         align: :center,
         flex_shrink: 0.0,
         background_color: Theme.color(theme, :surface),
@@ -789,7 +832,7 @@ defmodule VitroShowcaseApp do
             key: {:mobile_pill, id},
             flex_grow: 1.0,
             height: 46.0,
-            gap: 5.0,
+            gap: 4.0,
             border_radius: 23.0,
             align: :center,
             justify: :center,
@@ -802,13 +845,14 @@ defmodule VitroShowcaseApp do
               key: {:mobile_pill_icon, id},
               symbol: symbol,
               symbol_color: fg,
-              width: 14.0,
-              height: 14.0
+              width: 13.0,
+              height: 13.0
             ),
             text(short_label,
               key: {:mobile_pill_label, id},
-              font_size: 13.0,
+              font_size: 12.0,
               font_weight: if(active?, do: :bold, else: :medium),
+              flex_shrink: 0.0,
               color: fg,
               max_lines: 1
             )
@@ -833,7 +877,7 @@ defmodule VitroShowcaseApp do
 
     canvas_h = if(mobile?, do: 150.0, else: 184.0)
     canvas_bin = build_ram_sparkline(state.ram_history, canvas_w, canvas_h, theme)
-    bar_w = if(mobile?, do: max(220.0, vw - 64.0), else: 340.0)
+    bar_w = if(mobile?, do: max(220.0, vw - 64.0), else: max(280.0, vw - 304.0))
 
     column(
       [key: :live_tab, flex_grow: 1.0, flex_shrink: if(mobile?, do: 0.0, else: 1.0), gap: 12.0],
@@ -858,7 +902,11 @@ defmodule VitroShowcaseApp do
                     flex_shrink: 0.0,
                     color: Theme.color(theme, :text)
                   ),
-                  text("Hardware-accelerated Vitro.Canvas 2D binary opcodes",
+                  text(
+                    if(mobile?,
+                      do: "Hardware-accelerated 2D Canvas",
+                      else: "Hardware-accelerated Vitro.Canvas 2D binary opcodes"
+                    ),
                     key: :canvas_sub,
                     font_size: 11.0,
                     color: Theme.color(theme, :text_muted),
@@ -906,7 +954,7 @@ defmodule VitroShowcaseApp do
                   flex_shrink: 0.0,
                   color: Theme.color(theme, :text)
                 ),
-                text("GC runs: #{state.gc_count} (-#{state.last_gc_kb} KB)",
+                text("GC runs: #{state.gc_count} (#{format_gc_delta(state.last_gc_kb)})",
                   key: :gc_stats_text,
                   font_size: 11.0,
                   tabular_nums: true,
@@ -1305,7 +1353,405 @@ defmodule VitroShowcaseApp do
     )
   end
 
+  ## Tab 5: 60 FPS GPU Canvas Stress Lab + Vitro.Async + Telemetry
+
+  defp render_tab_body(%{active_tab: :stress} = state, theme, accent_soft, mobile?) do
+    {vw, _vh} = state.viewport
+
+    canvas_w =
+      if mobile? do
+        max(260.0, vw - 60.0)
+      else
+        max(420.0, min(820.0, vw - 296.0))
+      end
+
+    canvas_h = if(mobile?, do: 200.0, else: 256.0)
+
+    canvas_bin =
+      build_stress_canvas(
+        state.stress_particles,
+        state.stress_phase,
+        canvas_w,
+        canvas_h,
+        theme
+      )
+
+    payload_kb = format_kb(byte_size(canvas_bin))
+    latest = read_latest_frame(state.profiler_ets)
+
+    status_badge =
+      if state.stress_running do
+        Widgets.badge("60 FPS LIVE",
+          key: :stress_status_badge,
+          variant: :success,
+          flex_shrink: 0.0,
+          theme: theme
+        )
+      else
+        Widgets.badge("PAUSED",
+          key: :stress_status_badge,
+          variant: :secondary,
+          flex_shrink: 0.0,
+          theme: theme
+        )
+      end
+
+    toggle_btn =
+      Widgets.button(
+        if(state.stress_running, do: "Pause", else: "Start 60 FPS"),
+        key: :stress_toggle_btn,
+        variant: :primary,
+        min_width: if(mobile?, do: 116.0, else: 132.0),
+        padding: if(mobile?, do: {7.0, 12.0}, else: {8.0, 16.0}),
+        flex_shrink: 0.0,
+        animate_ms: 120,
+        on_click: :toggle_stress,
+        theme: theme
+      )
+
+    density_pills =
+      row(
+        [key: :stress_density_pills, align: :center, gap: 6.0, flex_shrink: 0.0],
+        Enum.map(@stress_counts, fn count ->
+          selected? = state.stress_particle_count == count
+
+          box(
+            [
+              key: {:stress_count_pill, count},
+              min_width: 44.0,
+              height: 32.0,
+              padding: {0.0, 10.0},
+              border_radius: 8.0,
+              align: :center,
+              justify: :center,
+              flex_shrink: 0.0,
+              border_width: 1.0,
+              border_color:
+                if(selected?, do: Theme.color(theme, :primary), else: Theme.color(theme, :border)),
+              background_color:
+                if(selected?, do: accent_soft, else: Theme.color(theme, :background)),
+              on_click: {:set_stress_count, count}
+            ],
+            [
+              text("#{count}",
+                key: {:stress_count_text, count},
+                font_size: 12.0,
+                font_weight: if(selected?, do: :bold, else: :medium),
+                tabular_nums: true,
+                flex_shrink: 0.0,
+                color:
+                  if(selected?, do: Theme.color(theme, :primary), else: Theme.color(theme, :text))
+              )
+            ]
+          )
+        end)
+      )
+
+    burst_btn =
+      Widgets.button("Burst 500 Async Tasks",
+        key: :stress_burst_btn,
+        variant: :secondary,
+        min_width: 196.0,
+        padding: if(mobile?, do: {7.0, 14.0}, else: {8.0, 16.0}),
+        flex_shrink: 0.0,
+        animate_ms: 120,
+        on_click: :burst_async_tasks,
+        theme: theme
+      )
+
+    controls_section =
+      if mobile? do
+        column([key: :stress_controls_mobile, gap: 8.0, flex_shrink: 0.0], [
+          row(
+            [
+              key: :stress_controls_top,
+              align: :center,
+              justify: :space_between,
+              gap: 8.0,
+              flex_shrink: 0.0
+            ],
+            [toggle_btn, density_pills]
+          ),
+          row([key: :stress_controls_bottom, align: :center, gap: 8.0, flex_shrink: 0.0], [
+            burst_btn
+          ])
+        ])
+      else
+        row(
+          [
+            key: :stress_controls_row,
+            align: :center,
+            justify: :space_between,
+            gap: 10.0,
+            flex_shrink: 0.0
+          ],
+          [
+            row([key: :stress_controls_left, align: :center, gap: 10.0, flex_shrink: 0.0], [
+              toggle_btn,
+              text("Particles",
+                key: :stress_density_lbl,
+                font_size: 12.0,
+                font_weight: :semibold,
+                flex_shrink: 0.0,
+                color: Theme.color(theme, :text_muted)
+              ),
+              density_pills
+            ]),
+            burst_btn
+          ]
+        )
+      end
+
+    async_status_label =
+      cond do
+        state.async_running? ->
+          "#{state.async_completed}/#{state.async_total} running"
+
+        state.async_total > 0 ->
+          "#{state.async_completed}/#{state.async_total} (#{fmt_ms_value(state.async_elapsed_ms)})"
+
+        true ->
+          "Ready"
+      end
+
+    async_badge =
+      Widgets.badge(
+        cond do
+          state.async_running? -> "Async #{state.async_completed}/#{state.async_total}"
+          state.async_total > 0 -> "500 Done • #{fmt_ms_value(state.async_elapsed_ms)}"
+          true -> "Vitro.Async Idle"
+        end,
+        key: :stress_async_badge,
+        variant:
+          cond do
+            state.async_running? -> :warning
+            state.async_total > 0 -> :success
+            true -> :primary
+          end,
+        flex_shrink: 0.0,
+        theme: theme
+      )
+
+    telemetry_grid =
+      if mobile? do
+        column([key: :stress_telemetry_mobile, gap: 8.0, flex_shrink: 0.0], [
+          row([key: :stress_tm_r1, gap: 8.0, flex_shrink: 0.0], [
+            stress_stat_tile(
+              :total,
+              "Total Frame",
+              fmt_us_ms(latest.total_us),
+              theme,
+              accent_soft
+            ),
+            stress_stat_tile(
+              :reconcile,
+              "Reconcile",
+              fmt_us_ms(latest.reconcile_us),
+              theme,
+              accent_soft
+            )
+          ]),
+          row([key: :stress_tm_r2, gap: 8.0, flex_shrink: 0.0], [
+            stress_stat_tile(:layout, "Layout", fmt_us_ms(latest.layout_us), theme, accent_soft),
+            stress_stat_tile(:encode, "Encode", fmt_us_ms(latest.encode_us), theme, accent_soft)
+          ]),
+          row([key: :stress_tm_r3, gap: 8.0, flex_shrink: 0.0], [
+            stress_stat_tile(:driver, "Driver", fmt_us_ms(latest.driver_us), theme, accent_soft),
+            stress_stat_tile(
+              :particles,
+              "Particles",
+              "#{state.stress_particle_count}",
+              theme,
+              accent_soft
+            )
+          ]),
+          row([key: :stress_tm_r4, gap: 8.0, flex_shrink: 0.0], [
+            stress_stat_tile(:payload, "Payload", "#{payload_kb} KB", theme, accent_soft),
+            stress_stat_tile(:async, "Async Tasks", async_status_label, theme, accent_soft)
+          ])
+        ])
+      else
+        column([key: :stress_telemetry_desktop, gap: 8.0, flex_shrink: 0.0], [
+          row([key: :stress_td_r1, gap: 8.0, flex_shrink: 0.0], [
+            stress_stat_tile(
+              :total,
+              "Total Frame",
+              fmt_us_ms(latest.total_us),
+              theme,
+              accent_soft
+            ),
+            stress_stat_tile(
+              :reconcile,
+              "Reconcile",
+              fmt_us_ms(latest.reconcile_us),
+              theme,
+              accent_soft
+            ),
+            stress_stat_tile(:layout, "Layout", fmt_us_ms(latest.layout_us), theme, accent_soft),
+            stress_stat_tile(:encode, "Encode", fmt_us_ms(latest.encode_us), theme, accent_soft),
+            stress_stat_tile(:driver, "Driver", fmt_us_ms(latest.driver_us), theme, accent_soft)
+          ]),
+          row([key: :stress_td_r2, gap: 8.0, flex_shrink: 0.0], [
+            stress_stat_tile(
+              :particles,
+              "Active Particles",
+              "#{state.stress_particle_count}",
+              theme,
+              accent_soft
+            ),
+            stress_stat_tile(
+              :payload,
+              "Canvas Payload",
+              "#{payload_kb} KB",
+              theme,
+              accent_soft
+            ),
+            stress_stat_tile(
+              :async,
+              "Vitro.Async Burst",
+              async_status_label,
+              theme,
+              accent_soft
+            )
+          ])
+        ])
+      end
+
+    column(
+      [
+        key: :stress_tab,
+        flex_grow: if(mobile?, do: 0.0, else: 1.0),
+        flex_shrink: if(mobile?, do: 0.0, else: 1.0),
+        gap: 12.0
+      ],
+      [
+        Widgets.card(
+          [key: :stress_canvas_card, padding: 12.0, gap: 8.0, flex_shrink: 0.0, theme: theme],
+          [
+            row(
+              [
+                key: :stress_canvas_hdr,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                row([key: :stress_hdr_left, align: :center, gap: 8.0, flex_shrink: 0.0], [
+                  text(
+                    if(mobile?,
+                      do: "60 FPS Canvas Lab",
+                      else: "Particle & Sine-Wave GPU Canvas"
+                    ),
+                    key: :stress_canvas_title,
+                    font_size: 14.0,
+                    font_weight: :semibold,
+                    flex_shrink: 0.0,
+                    color: Theme.color(theme, :text)
+                  ),
+                  text("Frame ##{state.stress_frame}",
+                    key: :stress_frame_count,
+                    font_size: 11.0,
+                    tabular_nums: true,
+                    flex_shrink: 0.0,
+                    color: Theme.color(theme, :text_muted)
+                  )
+                ]),
+                status_badge
+              ]
+            ),
+            canvas(
+              key: :stress_canvas,
+              width: canvas_w,
+              height: canvas_h,
+              commands: canvas_bin,
+              antialias: true,
+              border_radius: 10.0,
+              border_width: 1.0,
+              border_color: Theme.color(theme, :border)
+            ),
+            controls_section
+          ]
+        ),
+        Widgets.card(
+          [key: :stress_telemetry_card, padding: 12.0, gap: 8.0, flex_shrink: 0.0, theme: theme],
+          [
+            row(
+              [
+                key: :stress_telemetry_hdr,
+                align: :center,
+                justify: :space_between,
+                gap: 8.0,
+                flex_shrink: 0.0
+              ],
+              [
+                text(
+                  if(mobile?,
+                    do: "Vitro.Telemetry Pipeline",
+                    else: "Vitro.Telemetry Frame Pipeline"
+                  ),
+                  key: :stress_telemetry_title,
+                  font_size: 14.0,
+                  font_weight: :semibold,
+                  flex_shrink: 0.0,
+                  color: Theme.color(theme, :text)
+                ),
+                async_badge
+              ]
+            ),
+            telemetry_grid
+          ]
+        )
+      ]
+    )
+  end
+
   ## Sub-Renderers
+
+  defp stress_stat_tile(id, label, value, theme, accent_soft) do
+    box(
+      [
+        key: {:stress_stat, id},
+        flex_grow: 1.0,
+        padding: {8.0, 10.0},
+        gap: 3.0,
+        direction: :column,
+        border_radius: 8.0,
+        border_width: 1.0,
+        border_color: Theme.color(theme, :border),
+        background_color: Theme.color(theme, :background)
+      ],
+      [
+        text(label,
+          key: {:stress_stat_lbl, id},
+          font_size: 10.0,
+          font_weight: :semibold,
+          flex_shrink: 0.0,
+          color: Theme.color(theme, :text_muted),
+          max_lines: 1
+        ),
+        text(value,
+          key: {:stress_stat_val, id},
+          font_size: 14.0,
+          font_weight: :bold,
+          tabular_nums: true,
+          flex_shrink: 0.0,
+          color: Theme.color(theme, :text),
+          max_lines: 1
+        ),
+        box(
+          [
+            key: {:stress_stat_bar, id},
+            height: 2.0,
+            width: {:percent, 100.0},
+            border_radius: 1.0,
+            background_color: accent_soft
+          ],
+          []
+        )
+      ]
+    )
+  end
 
   defp render_metric_grid(snap, theme, accent_soft, true) do
     column([key: :metrics_mobile_grid, gap: 8.0], [
@@ -1680,8 +2126,19 @@ defmodule VitroShowcaseApp do
   end
 
   def handle_event({:select_tab, tab}, _event, state)
-      when tab in [:live, :data, :form, :otp] do
-    %{state | active_tab: tab}
+      when tab in [:live, :data, :form, :otp, :stress] do
+    if tab == :stress do
+      if state.auto_refresh do
+        cancel_stress_timer(state.stress_timer_ref)
+        ref = Process.send_after(self(), :stress_tick, 16)
+        %{state | active_tab: :stress, stress_running: true, stress_timer_ref: ref}
+      else
+        %{state | active_tab: :stress}
+      end
+    else
+      cancel_stress_timer(state.stress_timer_ref)
+      %{state | active_tab: tab, stress_running: false, stress_timer_ref: nil}
+    end
   end
 
   def handle_event(:toggle_theme_mode, _event, state) do
@@ -1836,6 +2293,54 @@ defmodule VitroShowcaseApp do
     %{state | scratchpad: "", scratchpad_status: "Cleared"}
   end
 
+  def handle_event(:toggle_stress, _event, state) do
+    cancel_stress_timer(state.stress_timer_ref)
+
+    if state.stress_running do
+      %{state | stress_running: false, stress_timer_ref: nil}
+    else
+      ref = Process.send_after(self(), :stress_tick, 16)
+      %{state | stress_running: true, stress_timer_ref: ref}
+    end
+  end
+
+  def handle_event({:set_stress_count, count}, _event, state)
+      when count in @stress_counts do
+    particles = resize_particles(state.stress_particles, count)
+    %{state | stress_particle_count: count, stress_particles: particles}
+  end
+
+  def handle_event(:burst_async_tasks, _event, state) do
+    async_runner = ensure_async_runner(state.async_runner)
+    burst_id = state.async_burst_id + 1
+    runtime_pid = self()
+    total = @stress_burst_total
+
+    spawn(fn ->
+      ref = Process.monitor(runtime_pid)
+      t0 = System.monotonic_time(:microsecond)
+
+      Enum.each(1..total, fn idx ->
+        {:ok, _tok} =
+          Async.run(async_runner, {:stress_task, burst_id, idx}, self(), fn ->
+            compute_async_work(idx)
+          end)
+      end)
+
+      collect_async_burst(total, 0, burst_id, runtime_pid, ref, t0)
+    end)
+
+    %{
+      state
+      | async_runner: async_runner,
+        async_burst_id: burst_id,
+        async_total: total,
+        async_completed: 0,
+        async_running?: true,
+        async_elapsed_ms: 0.0
+    }
+  end
+
   def handle_event(_tag, _event, state), do: state
 
   @impl true
@@ -1862,6 +2367,35 @@ defmodule VitroShowcaseApp do
         last_recovery_msg:
           "OTP DynamicSupervisor healed ResilientWorker (recovery ##{next_count})"
     }
+  end
+
+  def handle_info(:stress_tick, state) do
+    if state.stress_running and state.active_tab == :stress do
+      ref = Process.send_after(self(), :stress_tick, 16)
+
+      %{
+        state
+        | stress_timer_ref: ref,
+          stress_frame: state.stress_frame + 1,
+          stress_phase: state.stress_phase + 0.14,
+          stress_particles: step_particles(state.stress_particles)
+      }
+    else
+      %{state | stress_timer_ref: nil}
+    end
+  end
+
+  def handle_info({:stress_async_progress, burst_id, completed, elapsed_ms}, state) do
+    if burst_id == state.async_burst_id do
+      %{
+        state
+        | async_completed: completed,
+          async_elapsed_ms: elapsed_ms,
+          async_running?: completed < state.async_total
+      }
+    else
+      state
+    end
   end
 
   def handle_info(_msg, state), do: state
@@ -1928,6 +2462,132 @@ defmodule VitroShowcaseApp do
     |> Canvas.fill_circle(last_x, last_y, 7.5, glow_color)
     |> Canvas.fill_circle(last_x, last_y, 3.8, line_color)
     |> Canvas.to_binary()
+  end
+
+  ## GPU 2D Canvas 60 FPS Particle & Sine-Wave Visualizer
+
+  defp build_stress_canvas(particles, phase, width, height, theme) do
+    {:rgba, pr, pg, pb, _pa} = Theme.color(theme, :primary)
+    {:rgba, sr, sg, sb, _sa} = secondary_gradient_stop(Theme.color(theme, :primary))
+
+    bg = {:rgba, 9, 14, 28, 255}
+    grid_color = {:rgba, 51, 65, 85, 65}
+    axis_color = {:rgba, 71, 85, 105, 120}
+
+    cmds = Canvas.new() |> Canvas.clear(bg)
+
+    # Coordinate grid
+    cmds =
+      Enum.reduce(1..7, cmds, fn col, acc ->
+        gx = width * (col / 8.0)
+        Canvas.stroke_line(acc, gx, 0.0, gx, height, 1.0, grid_color)
+      end)
+
+    cmds =
+      Enum.reduce(1..4, cmds, fn row, acc ->
+        gy = height * (row / 5.0)
+        color = if(row == 2 or row == 3, do: axis_color, else: grid_color)
+        Canvas.stroke_line(acc, 0.0, gy, width, gy, 1.0, color)
+      end)
+
+    # Animated dual glowing sine waves
+    mid_y = height * 0.5
+    amp = height * 0.24
+    segments = 56
+    two_pi = 2.0 * :math.pi()
+
+    wave_points =
+      for i <- 0..segments do
+        t = i / segments
+        x = t * width
+
+        y1 =
+          mid_y +
+            :math.sin(t * two_pi * 2.2 + phase) * amp +
+            :math.cos(t * two_pi * 1.1 - phase * 0.65) * (amp * 0.34)
+
+        y2 =
+          mid_y +
+            :math.sin(t * two_pi * 1.5 - phase * 0.85 + 1.2) * (amp * 0.72)
+
+        {x, y1, y2}
+      end
+
+    glow_wave = {:rgba, pr, pg, pb, 55}
+    core_wave = {:rgba, pr, pg, pb, 235}
+    harmonic_wave = {:rgba, sr, sg, sb, 145}
+
+    cmds =
+      wave_points
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.reduce(cmds, fn [{x1, y1a, y1b}, {x2, y2a, y2b}], acc ->
+        acc
+        |> Canvas.stroke_line(x1, y1b, x2, y2b, 1.5, harmonic_wave)
+        |> Canvas.stroke_line(x1, y1a, x2, y2a, 5.5, glow_wave)
+        |> Canvas.stroke_line(x1, y1a, x2, y2a, 2.2, core_wave)
+      end)
+
+    # Scale normalized particles to canvas dimensions
+    scaled =
+      Enum.map(particles, fn {nx, ny, _vx, _vy, r, kind} ->
+        px = clamp(nx * width, r + 2.0, max(r + 2.0, width - r - 2.0))
+        py = clamp(ny * height, r + 2.0, max(r + 2.0, height - r - 2.0))
+        {px, py, r, kind}
+      end)
+
+    max_dist = if(width < 420.0, do: 62.0, else: 76.0)
+    max_dist_sq = max_dist * max_dist
+
+    cmds = draw_constellations(scaled, max_dist_sq, {pr, pg, pb}, cmds)
+
+    cmds =
+      Enum.reduce(scaled, cmds, fn {px, py, r, kind}, acc ->
+        {cr, cg, cb} =
+          case kind do
+            0 -> {pr, pg, pb}
+            1 -> {sr, sg, sb}
+            _ -> {56, 230, 185}
+          end
+
+        acc
+        |> Canvas.fill_circle(px, py, r * 2.3, {:rgba, cr, cg, cb, 55})
+        |> Canvas.fill_circle(px, py, r, {:rgba, cr, cg, cb, 235})
+        |> Canvas.fill_circle(px, py, max(1.2, r * 0.42), {:rgba, 255, 255, 255, 200})
+      end)
+
+    Canvas.to_binary(cmds)
+  end
+
+  defp draw_constellations([], _max_sq, _rgb, cmds), do: cmds
+
+  defp draw_constellations([{x1, y1, _r, _kind} | rest], max_sq, rgb, cmds) do
+    cmds = draw_constellation_pairs(rest, x1, y1, max_sq, rgb, cmds)
+    draw_constellations(rest, max_sq, rgb, cmds)
+  end
+
+  defp draw_constellation_pairs([], _x1, _y1, _max_sq, _rgb, cmds), do: cmds
+
+  defp draw_constellation_pairs(
+         [{x2, y2, _r, _kind} | rest],
+         x1,
+         y1,
+         max_sq,
+         {pr, pg, pb} = rgb,
+         cmds
+       ) do
+    dx = x1 - x2
+    dy = y1 - y2
+    d2 = dx * dx + dy * dy
+
+    cmds =
+      if d2 < max_sq do
+        alpha = trunc((1.0 - d2 / max_sq) * 145.0) |> max(16) |> min(145)
+        Canvas.stroke_line(cmds, x1, y1, x2, y2, 1.0, {:rgba, pr, pg, pb, alpha})
+      else
+        cmds
+      end
+
+    draw_constellation_pairs(rest, x1, y1, max_sq, rgb, cmds)
   end
 
   ## O(1) Virtualized 100,000-Row Dataset Engine
@@ -2161,6 +2821,7 @@ defmodule VitroShowcaseApp do
                       [{:profiler, prof}] ->
                         updated = Profiler.record_frame(prof, measurements)
                         :ets.insert(profiler_ets, {:profiler, updated})
+                        :ets.insert(profiler_ets, {:latest_frame, measurements})
 
                       _ ->
                         :ok
@@ -2191,6 +2852,31 @@ defmodule VitroShowcaseApp do
     end
   rescue
     ArgumentError -> Profiler.new()
+  end
+
+  defp read_latest_frame(profiler_ets) do
+    case :ets.lookup(profiler_ets, :latest_frame) do
+      [{:latest_frame, meas}] when is_map(meas) ->
+        reconcile_us = Map.get(meas, :reconcile_us, 0)
+        layout_us = Map.get(meas, :layout_us, 0)
+        encode_us = Map.get(meas, :encode_us, 0)
+        driver_us = Map.get(meas, :driver_us, 0)
+        total_us = Map.get(meas, :total_us, reconcile_us + layout_us + encode_us + driver_us)
+
+        %{
+          total_us: total_us,
+          reconcile_us: reconcile_us,
+          layout_us: layout_us,
+          encode_us: encode_us,
+          driver_us: driver_us
+        }
+
+      _ ->
+        %{total_us: 0, reconcile_us: 0, layout_us: 0, encode_us: 0, driver_us: 0}
+    end
+  rescue
+    ArgumentError ->
+      %{total_us: 0, reconcile_us: 0, layout_us: 0, encode_us: 0, driver_us: 0}
   end
 
   defp start_store(nil) do
@@ -2278,7 +2964,129 @@ defmodule VitroShowcaseApp do
   defp mobile_content_height(:live), do: 780.0
   defp mobile_content_height(:form), do: 960.0
   defp mobile_content_height(:otp), do: 580.0
+  defp mobile_content_height(:stress), do: 720.0
   defp mobile_content_height(_), do: 580.0
+
+  defp parse_env_tab("live"), do: :live
+  defp parse_env_tab("data"), do: :data
+  defp parse_env_tab("form"), do: :form
+  defp parse_env_tab("otp"), do: :otp
+  defp parse_env_tab("stress"), do: :stress
+  defp parse_env_tab(_), do: :live
+
+  defp format_gc_delta(kb) when abs(kb) < 0.05, do: "0.0 KB"
+  defp format_gc_delta(kb), do: "-#{:erlang.float_to_binary(kb * 1.0, decimals: 1)} KB"
+
+  defp fmt_us_ms(us) when is_number(us) do
+    :erlang.float_to_binary(us / 1_000.0, decimals: 2) <> " ms"
+  end
+
+  defp fmt_ms_value(ms) when is_number(ms) do
+    :erlang.float_to_binary(ms * 1.0, decimals: 1) <> " ms"
+  end
+
+  defp format_kb(bytes) when is_integer(bytes) do
+    :erlang.float_to_binary(bytes / 1_024.0, decimals: 1)
+  end
+
+  defp cancel_stress_timer(nil), do: :ok
+
+  defp cancel_stress_timer(ref) when is_reference(ref) do
+    Process.cancel_timer(ref, async: false, info: false)
+    :ok
+  end
+
+  defp generate_particles(count, seed_offset \\ 0) when count >= 0 do
+    for idx <- 1..max(1, count), count > 0 do
+      i = idx + seed_offset
+      nx = 0.06 + rem(i * 73 + 19, 88) / 100.0
+      ny = 0.08 + rem(i * 47 + 31, 84) / 100.0
+      angle = i * 2.399963229728653
+      speed = 0.0038 + rem(i * 17, 5) * 0.0012
+      vx = :math.cos(angle) * speed
+      vy = :math.sin(angle) * speed * 1.4
+      r = 2.4 + rem(i, 4) * 0.65
+      kind = rem(i, 3)
+      {nx, ny, vx, vy, r, kind}
+    end
+  end
+
+  defp resize_particles(particles, target_count) do
+    cur = length(particles)
+
+    cond do
+      cur == target_count -> particles
+      cur > target_count -> Enum.take(particles, target_count)
+      true -> particles ++ generate_particles(target_count - cur, cur)
+    end
+  end
+
+  defp step_particles(particles) do
+    Enum.map(particles, fn {nx, ny, vx, vy, r, kind} ->
+      nx1 = nx + vx
+      ny1 = ny + vy
+
+      {nx2, vx2} =
+        cond do
+          nx1 <= 0.025 -> {0.025 + (0.025 - nx1), abs(vx)}
+          nx1 >= 0.975 -> {0.975 - (nx1 - 0.975), -abs(vx)}
+          true -> {nx1, vx}
+        end
+
+      {ny2, vy2} =
+        cond do
+          ny1 <= 0.03 -> {0.03 + (0.03 - ny1), abs(vy)}
+          ny1 >= 0.97 -> {0.97 - (ny1 - 0.97), -abs(vy)}
+          true -> {ny1, vy}
+        end
+
+      {nx2, ny2, vx2, vy2, r, kind}
+    end)
+  end
+
+  defp ensure_async_runner(pid) when is_pid(pid) do
+    if Process.alive?(pid) do
+      pid
+    else
+      {:ok, new_pid} = Async.start_link()
+      new_pid
+    end
+  end
+
+  defp ensure_async_runner(_), do: elem(Async.start_link(), 1)
+
+  defp compute_async_work(idx) do
+    Enum.reduce(1..350, idx, fn x, acc ->
+      Bitwise.bxor(acc * 31 + x, Bitwise.bsr(acc, 3))
+    end)
+  end
+
+  defp collect_async_burst(total, completed, _burst_id, _runtime_pid, ref, _t0)
+       when completed >= total do
+    Process.demonitor(ref, [:flush])
+    :ok
+  end
+
+  defp collect_async_burst(total, completed, burst_id, runtime_pid, ref, t0) do
+    receive do
+      {:vitro_async, {:stress_task, ^burst_id, _idx}, _token, _outcome} ->
+        next_completed = completed + 1
+
+        if next_completed == total or rem(next_completed, 50) == 0 do
+          elapsed_ms = (System.monotonic_time(:microsecond) - t0) / 1_000.0
+          send(runtime_pid, {:stress_async_progress, burst_id, next_completed, elapsed_ms})
+        end
+
+        collect_async_burst(total, next_completed, burst_id, runtime_pid, ref, t0)
+
+      {:DOWN, ^ref, :process, ^runtime_pid, _reason} ->
+        :ok
+    after
+      10_000 ->
+        Process.demonitor(ref, [:flush])
+        :ok
+    end
+  end
 
   defp clamp(val, min_v, _max_v) when val < min_v, do: min_v
   defp clamp(val, _min_v, max_v) when val > max_v, do: max_v

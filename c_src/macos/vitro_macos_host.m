@@ -155,6 +155,144 @@ static void vitro_setup_main_menu(void) {
     [NSApp setMainMenu:mainMenu];
 }
 
+static NSImage *vitro_create_app_icon(void) {
+    return [NSImage imageWithSize:NSMakeSize(512.0, 512.0)
+                          flipped:NO
+                   drawingHandler:^BOOL(NSRect dstRect) {
+        (void)dstRect;
+
+        NSRect squircleRect = NSMakeRect(36.0, 36.0, 440.0, 440.0);
+        NSBezierPath *squircle = [NSBezierPath bezierPathWithRoundedRect:squircleRect
+                                                                 xRadius:104.0
+                                                                 yRadius:104.0];
+
+        /* Subtle outer drop shadow behind the rounded squircle */
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *outerShadow = [[NSShadow alloc] init];
+        outerShadow.shadowColor = [NSColor colorWithSRGBRed:0.0
+                                                      green:0.0
+                                                       blue:0.0
+                                                      alpha:0.45];
+        outerShadow.shadowOffset = NSMakeSize(0.0, -10.0);
+        outerShadow.shadowBlurRadius = 18.0;
+        [outerShadow set];
+        [[NSColor colorWithSRGBRed:11.0 / 255.0
+                             green:17.0 / 255.0
+                              blue:32.0 / 255.0
+                             alpha:1.0] setFill];
+        [squircle fill];
+        [NSGraphicsContext restoreGraphicsState];
+
+        /* Rich vertical/diagonal gradient background: #1E1B4B -> #0B1120 */
+        NSColor *bgTop = [NSColor colorWithSRGBRed:30.0 / 255.0
+                                             green:27.0 / 255.0
+                                              blue:75.0 / 255.0
+                                             alpha:1.0];
+        NSColor *bgBottom = [NSColor colorWithSRGBRed:11.0 / 255.0
+                                                green:17.0 / 255.0
+                                                 blue:32.0 / 255.0
+                                                alpha:1.0];
+        NSGradient *bgGradient = [[NSGradient alloc] initWithStartingColor:bgTop
+                                                               endingColor:bgBottom];
+        [bgGradient drawInBezierPath:squircle angle:-75.0];
+
+        /* Subtle translucent glass top-edge inner highlight stroke */
+        [NSGraphicsContext saveGraphicsState];
+        [squircle addClip];
+        NSBezierPath *innerHighlight =
+            [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(squircleRect, 0.0, -1.5)
+                                            xRadius:104.0
+                                            yRadius:104.0];
+        innerHighlight.lineWidth = 3.0;
+        [[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.14] setStroke];
+        [innerHighlight stroke];
+        [NSGraphicsContext restoreGraphicsState];
+
+        /* Stylized geometric crystal "V" emblem centered in the squircle */
+        NSPoint topLeftOuter = NSMakePoint(124.0, 370.0);
+        NSPoint topLeftInner = NSMakePoint(194.0, 370.0);
+        NSPoint centerNotch = NSMakePoint(256.0, 214.0);
+        NSPoint topRightInner = NSMakePoint(318.0, 370.0);
+        NSPoint topRightOuter = NSMakePoint(388.0, 370.0);
+        NSPoint bottomApex = NSMakePoint(256.0, 124.0);
+
+        NSBezierPath *vSilhouette = [NSBezierPath bezierPath];
+        [vSilhouette moveToPoint:topLeftOuter];
+        [vSilhouette lineToPoint:topLeftInner];
+        [vSilhouette lineToPoint:centerNotch];
+        [vSilhouette lineToPoint:topRightInner];
+        [vSilhouette lineToPoint:topRightOuter];
+        [vSilhouette lineToPoint:bottomApex];
+        [vSilhouette closePath];
+
+        NSColor *skyBlue = [NSColor colorWithSRGBRed:56.0 / 255.0
+                                               green:189.0 / 255.0
+                                                blue:248.0 / 255.0
+                                               alpha:1.0];
+        NSColor *indigo = [NSColor colorWithSRGBRed:99.0 / 255.0
+                                              green:102.0 / 255.0
+                                               blue:241.0 / 255.0
+                                              alpha:1.0];
+        NSGradient *vGradient = [[NSGradient alloc] initWithStartingColor:skyBlue
+                                                              endingColor:indigo];
+
+        /* Soft luminous glow behind the crystal "V" + base fill to avoid facet seams */
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *vGlow = [[NSShadow alloc] init];
+        vGlow.shadowColor = [NSColor colorWithSRGBRed:56.0 / 255.0
+                                                green:189.0 / 255.0
+                                                 blue:248.0 / 255.0
+                                                alpha:0.28];
+        vGlow.shadowOffset = NSMakeSize(0.0, -4.0);
+        vGlow.shadowBlurRadius = 18.0;
+        [vGlow set];
+        [skyBlue setFill];
+        [vSilhouette fill];
+        [NSGraphicsContext restoreGraphicsState];
+
+        [vGradient drawInBezierPath:vSilhouette angle:-90.0];
+
+        /* Left crystal facet */
+        NSBezierPath *leftFacet = [NSBezierPath bezierPath];
+        [leftFacet moveToPoint:topLeftOuter];
+        [leftFacet lineToPoint:topLeftInner];
+        [leftFacet lineToPoint:centerNotch];
+        [leftFacet lineToPoint:bottomApex];
+        [leftFacet closePath];
+        [vGradient drawInBezierPath:leftFacet angle:-65.0];
+
+        /* Right crystal facet with subtle depth shading along the central ridge */
+        NSBezierPath *rightFacet = [NSBezierPath bezierPath];
+        [rightFacet moveToPoint:bottomApex];
+        [rightFacet lineToPoint:centerNotch];
+        [rightFacet lineToPoint:topRightInner];
+        [rightFacet lineToPoint:topRightOuter];
+        [rightFacet closePath];
+        [vGradient drawInBezierPath:rightFacet angle:-115.0];
+        [[NSColor colorWithSRGBRed:11.0 / 255.0
+                             green:17.0 / 255.0
+                              blue:32.0 / 255.0
+                             alpha:0.15] setFill];
+        [rightFacet fill];
+
+        /* Crisp facet highlight strokes */
+        vSilhouette.lineWidth = 2.0;
+        vSilhouette.lineJoinStyle = NSLineJoinStyleRound;
+        [[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.24] setStroke];
+        [vSilhouette stroke];
+
+        NSBezierPath *centerSpine = [NSBezierPath bezierPath];
+        [centerSpine moveToPoint:centerNotch];
+        [centerSpine lineToPoint:bottomApex];
+        centerSpine.lineWidth = 2.0;
+        centerSpine.lineCapStyle = NSLineCapStyleRound;
+        [[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.36] setStroke];
+        [centerSpine stroke];
+
+        return YES;
+    }];
+}
+
 int main(int argc, const char *argv[]) {
     if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
         printf("vitro_macos_host 1\n");
@@ -165,6 +303,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp setApplicationIconImage:vitro_create_app_icon()];
         vitro_setup_main_menu();
 
         vitro_host_ctx_t ctx;
