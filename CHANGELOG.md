@@ -46,5 +46,5 @@ Initial release of **Vitro** — a cross-platform native desktop and mobile UI f
   - Benchmark suite (`bench/phase0_bench.exs`, `bench/phase1_bench.exs`, `bench/ram_and_stress_bench.exs`, `bench/release_rss_bench.exs`, `bench/perf_wave_bench.exs`).
   - C ASan/UBSan protocol test & 10,000-input fuzzer (`c_src/test_protocol.c`), 149 `ExUnit` tests, and GitHub Actions CI & precompiled release workflows (macOS, Linux GTK4, Windows UCRT64).
 
-[Unreleased]: https://github.com/manuelgarcia/vitro/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/manuelgarcia/vitro/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Manuel1471/Vitro/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Manuel1471/Vitro/releases/tag/v0.1.0

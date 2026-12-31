@@ -28,16 +28,19 @@ jobs:
           otp-version: "28"
           elixir-version: "1.18"
 
+      - name: Compile Elixir project
+        run: mix compile
+
       - name: Resolve release version & artifact name
         id: meta
         run: |
           VERSION="${{ inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
-            VERSION=$(mix run --no-start -e 'IO.puts(Mix.Project.config()[:version])')
+            VERSION=$(mix run --no-start --no-compile -e 'IO.puts(Mix.Project.config()[:version])')
           fi
-          TRIPLE=$(mix run --no-start -e 'IO.puts(Vitro.Precompiled.target_triple(:macos, :aarch64))')
-          ARTIFACT=$(mix run --no-start -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
+          TRIPLE=$(mix run --no-start --no-compile -e 'IO.puts(Vitro.Precompiled.target_triple(:macos, :aarch64))')
+          ARTIFACT=$(mix run --no-start --no-compile -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "triple=${TRIPLE}" >> "$GITHUB_OUTPUT"
           echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
@@ -77,16 +80,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libpango1.0-dev libcairo2-dev pkg-config
 
+      - name: Compile Elixir project
+        run: mix compile
+
       - name: Resolve release version & artifact name
         id: meta
         run: |
           VERSION="${{ inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
-            VERSION=$(mix run --no-start -e 'IO.puts(Mix.Project.config()[:version])')
+            VERSION=$(mix run --no-start --no-compile -e 'IO.puts(Mix.Project.config()[:version])')
           fi
-          TRIPLE=$(mix run --no-start -e 'IO.puts(Vitro.Precompiled.target_triple(:linux, :x86_64))')
-          ARTIFACT=$(mix run --no-start -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
+          TRIPLE=$(mix run --no-start --no-compile -e 'IO.puts(Vitro.Precompiled.target_triple(:linux, :x86_64))')
+          ARTIFACT=$(mix run --no-start --no-compile -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "triple=${TRIPLE}" >> "$GITHUB_OUTPUT"
           echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
@@ -130,19 +136,22 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             make
 
+      - name: Compile Elixir project
+        run: mix compile
+
       - name: Resolve ERTS include directory & artifact name
         id: meta
         shell: bash
         run: |
-          erts=$(erl -noshell -eval 'io:format("~s/erts-~s/include~n", [code:root_dir(), erlang:system_info(version)]), halt().')
+          erts=$(erl -noshell -eval 'io:format("~s/erts-~s/include~n", [code:root_dir(), erlang:system_info(version)]), halt().' | tr -d '\r')
           echo "ERTS_INCLUDE_DIR=$erts" >> "$GITHUB_ENV"
           VERSION="${{ inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
-            VERSION=$(mix run --no-start -e 'IO.puts(Mix.Project.config()[:version])')
+            VERSION=$(mix run --no-start --no-compile -e 'IO.puts(Mix.Project.config()[:version])' | tr -d '\r')
           fi
-          TRIPLE=$(mix run --no-start -e 'IO.puts(Vitro.Precompiled.target_triple(:windows, :x86_64))')
-          ARTIFACT=$(mix run --no-start -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))")
+          TRIPLE=$(mix run --no-start --no-compile -e 'IO.puts(Vitro.Precompiled.target_triple(:windows, :x86_64))' | tr -d '\r')
+          ARTIFACT=$(mix run --no-start --no-compile -e "IO.puts(Vitro.Precompiled.artifact_filename(\"${VERSION}\", \"${TRIPLE}\"))" | tr -d '\r')
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "triple=${TRIPLE}" >> "$GITHUB_OUTPUT"
           echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
