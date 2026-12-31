@@ -102,8 +102,12 @@ defmodule Vitro.PackagerTest do
 
       macos_dir = Path.join(mac_res.bundle_path, "Contents/MacOS")
       [launcher] = File.ls!(macos_dir)
-      launcher_stat = File.stat!(Path.join(macos_dir, launcher))
-      assert (launcher_stat.mode &&& 0o111) != 0
+      launcher_path = Path.join(macos_dir, launcher)
+      assert File.regular?(launcher_path)
+
+      if match?({:unix, _}, :os.type()) do
+        assert (File.stat!(launcher_path).mode &&& 0o111) != 0
+      end
 
       resources_dir = Path.join(mac_res.bundle_path, "Contents/Resources")
       assert File.dir?(resources_dir)
@@ -126,7 +130,11 @@ defmodule Vitro.PackagerTest do
       assert String.ends_with?(lin_res.bundle_path, "VitroDemo.AppDir")
       apprun_path = Path.join(lin_res.bundle_path, "AppRun")
       assert File.regular?(apprun_path)
-      assert (File.stat!(apprun_path).mode &&& 0o111) != 0
+
+      if match?({:unix, _}, :os.type()) do
+        assert (File.stat!(apprun_path).mode &&& 0o111) != 0
+      end
+
       assert File.dir?(Path.join(lin_res.bundle_path, "usr/bin"))
       assert File.dir?(Path.join(lin_res.bundle_path, "usr/lib"))
 

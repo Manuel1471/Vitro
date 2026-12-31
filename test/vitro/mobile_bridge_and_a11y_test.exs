@@ -113,11 +113,13 @@ defmodule Vitro.MobileBridgeAndA11yTest do
         )
 
       [mac_exe] = File.ls!(Path.join(mac.bundle_path, "Contents/MacOS"))
-      mac_script = File.read!(Path.join([mac.bundle_path, "Contents/MacOS", mac_exe]))
+      mac_exe_path = Path.join([mac.bundle_path, "Contents/MacOS", mac_exe])
+      mac_script = File.read!(mac_exe_path)
       assert mac_script =~ "+S 2:2"
 
-      assert (File.stat!(Path.join([mac.bundle_path, "Contents/MacOS", mac_exe])).mode &&& 0o111) !=
-               0
+      if match?({:unix, _}, :os.type()) do
+        assert (File.stat!(mac_exe_path).mode &&& 0o111) != 0
+      end
 
       # Linux
       {:ok, lin} =
