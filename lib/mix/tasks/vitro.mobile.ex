@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Vitro.Mobile do
   @moduledoc """
-  Checks mobile toolchain availability (Xcode/iOS SDK and Android NDK) or
-  invokes mobile native library build scripts.
+  Checks mobile toolchain availability (Xcode/iOS SDK and Android NDK),
+  builds mobile native libraries, or packages offline iOS/Android bundles.
 
   ## Usage
 
@@ -10,11 +10,15 @@ defmodule Mix.Tasks.Vitro.Mobile do
       mix vitro.mobile --ios --android --check
       mix vitro.mobile --ios --build
       mix vitro.mobile --android --build
+      mix vitro.mobile --ios --package [--name NAME] [--app MODULE] [--output DIR] [--dry-run]
+      mix vitro.mobile --android --package [--name NAME] [--app MODULE] [--output DIR] [--dry-run]
   """
 
   use Mix.Task
 
-  @shortdoc "Checks iOS/Android toolchain readiness and builds mobile native libraries"
+  alias Vitro.Mobile.Packager
+
+  @shortdoc "Checks iOS/Android toolchains, builds native libs, or packages offline mobile bundles"
 
   @ios_sources [
     "c_src/ios/uikit_driver.h",
@@ -28,32 +32,65 @@ defmodule Mix.Tasks.Vitro.Mobile do
     "c_src/android/build_android.sh"
   ]
 
+  @switches [
+    ios: :boolean,
+    android: :boolean,
+    check: :boolean,
+    build: :boolean,
+    package: :boolean,
+    name: :string,
+    app: :string,
+    output: :string,
+    dry_run: :boolean,
+    version: :string,
+    bundle_id: :string,
+    min_sdk: :string
+  ]
+
+  @aliases [
+    n: :name,
+    a: :app,
+    o: :output
+  ]
+
   @impl Mix.Task
   def run(args) do
-    {opts, _rest, _invalid} =
-      OptionParser.parse(args,
-        switches: [ios: :boolean, android: :boolean, check: :boolean, build: :boolean]
-      )
+    {opts, positional, invalid} =
+      OptionParser.parse(args, strict: @switches, aliases: @aliases)
+
+    if invalid != [] do
+      Mix.raise("Invalid options for mix vitro.mobile: #{inspect(invalid)}")
+    end
+
+    if positional != [] do
+      Mix.raise("Unexpected positional arguments for mix vitro.mobile: #{inspect(positional)}")
+    end
 
     ios? = Keyword.get(opts, :ios, false)
     android? = Keyword.get(opts, :android, false)
     check? = Keyword.get(opts, :check, false)
     build? = Keyword.get(opts, :build, false)
+    package? = Keyword.get(opts, :package, false)
 
-    check_ios? = ios? || (!ios? and !android?)
-    check_android? = android? || (!ios? and !android?)
+    target_ios? = ios? || (!ios? and !android?)
+    target_android? = android? || (!ios? and !android?)
 
-    if build? and not check? do
-      if check_ios?, do: run_build("c_src/ios/build_ios.sh", "iOS")
-      if check_android?, do: run_build("c_src/android/build_android.sh", "Android")
-    else
-      if check_ios? do
-        report_ios(check_ios())
-      end
+    cond do
+      package? and not check? ->
+        platforms =
+          []
+          |> maybe_append_platform(target_ios?, :ios)
+          |> maybe_append_platform(target_android?, :android)
 
-      if check_android? do
-        report_android(check_android())
-      end
+        run_package(platforms, opts)
+
+      build? and not check? ->
+        if target_ios?, do: run_build("c_src/ios/build_ios.sh", "iOS")
+        if target_android?, do: run_build("c_src/android/build_android.sh", "Android")
+
+      true ->
+        if target_ios?, do: report_ios(check_ios())
+        if target_android?, do: report_android(check_android())
     end
 
     :ok
@@ -98,6 +135,100 @@ defmodule Mix.Tasks.Vitro.Mobile do
   end
 
   ## Private Helpers
+
+  defp maybe_append_platform(list, true, platform), do: list ++ [platform]
+  defp maybe_append_platform(list, false, _platform), do: list
+
+  defp run_package(platforms, cli_opts) do
+    defaults = read_project_defaults()
+    merged = merge_package_cli_opts(defaults, cli_opts)
+
+    Enum.each(platforms, fn platform ->
+      case Packager.build(Map.put(merged, :platform, platform)) do
+        {:ok, result} ->
+          print_package_summary(result)
+
+        {:error, reason} ->
+          Mix.raise("Failed to package #{platform} bundle: #{format_package_error(reason)}")
+      end
+    end)
+  end
+
+  defp read_project_defaults do
+    project_config = Mix.Project.config()
+    vitro_cfg = Keyword.get(project_config, :vitro, [])
+
+    base =
+      cond do
+        Keyword.keyword?(vitro_cfg) -> Map.new(vitro_cfg)
+        is_map(vitro_cfg) -> vitro_cfg
+        true -> %{}
+      end
+
+    base
+    |> maybe_remap_key(:app, :app_module)
+    |> maybe_remap_key(:output, :output_dir)
+    |> Map.put_new(:version, Keyword.get(project_config, :version))
+  end
+
+  defp maybe_remap_key(map, from_key, to_key) do
+    case Map.pop(map, from_key) do
+      {nil, rest} -> rest
+      {val, rest} -> Map.put_new(rest, to_key, val)
+    end
+  end
+
+  defp merge_package_cli_opts(defaults, cli_opts) do
+    defaults
+    |> maybe_put_cli(:name, Keyword.get(cli_opts, :name))
+    |> maybe_put_cli(:app_module, parse_module(Keyword.get(cli_opts, :app)))
+    |> maybe_put_cli(:output_dir, Keyword.get(cli_opts, :output))
+    |> maybe_put_cli(:dry_run, Keyword.get(cli_opts, :dry_run))
+    |> maybe_put_cli(:version, Keyword.get(cli_opts, :version))
+    |> maybe_put_cli(:bundle_id, Keyword.get(cli_opts, :bundle_id))
+    |> maybe_put_cli(:min_sdk, Keyword.get(cli_opts, :min_sdk))
+  end
+
+  defp maybe_put_cli(map, _key, nil), do: map
+  defp maybe_put_cli(map, key, value), do: Map.put(map, key, value)
+
+  defp parse_module(nil), do: nil
+
+  defp parse_module(str) when is_binary(str) do
+    trimmed = String.trim(str)
+
+    if trimmed == "" do
+      ""
+    else
+      trimmed
+      |> String.trim_leading("Elixir.")
+      |> String.split(".", trim: true)
+      |> Module.concat()
+    end
+  end
+
+  defp print_package_summary(result) do
+    mode_label = if result.dry_run, do: " (dry-run)", else: ""
+    Mix.shell().info("Vitro mobile package complete#{mode_label}:")
+    Mix.shell().info("  Platform: #{result.platform}")
+    Mix.shell().info("  Bundle: #{result.bundle_path}")
+    Mix.shell().info("  Files (#{length(result.files)}):")
+
+    Enum.each(result.files, fn file ->
+      Mix.shell().info("    - #{file}")
+    end)
+  end
+
+  defp format_package_error({:missing_required_field, :name}),
+    do: "missing required :name (pass --name NAME or configure :vitro in mix.exs)"
+
+  defp format_package_error({:missing_required_field, :app_module}),
+    do: "missing required :app_module (pass --app MODULE or configure :vitro in mix.exs)"
+
+  defp format_package_error({:unsupported_platform, platform}),
+    do: "unsupported platform #{inspect(platform)} (expected :ios or :android)"
+
+  defp format_package_error(reason), do: inspect(reason)
 
   defp query_xcrun_sdk(nil, _sdk), do: nil
 

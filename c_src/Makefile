@@ -4,6 +4,7 @@ ERTS_INCLUDE_DIR ?= $(shell elixir -e 'IO.puts(Path.join(:code.root_dir(), "erts
 PRIV_DIR := ../priv
 NIF_SO := $(PRIV_DIR)/vitro_macos_nif.so
 HOST_BIN := $(PRIV_DIR)/vitro_macos_host
+DIALOGS_BIN := $(PRIV_DIR)/vitro_macos_dialogs
 
 CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I.
 OBJCFLAGS := -O2 -Wall -Wextra -Werror -fobjc-arc -I.
@@ -20,14 +21,17 @@ endif
 
 NIF_SRCS := vitro_protocol.c vitro_nif.c macos/coretext_measurer.m
 HOST_SRCS := vitro_protocol.c macos/appkit_driver.m macos/vitro_macos_host.m
+DIALOGS_SRCS := macos/vitro_macos_dialogs.m
 
-.PHONY: all nif host test_c clean
+.PHONY: all nif host dialogs test_c clean
 
-all: nif host
+all: nif host dialogs
 
 nif: $(NIF_SO)
 
 host: $(HOST_BIN)
+
+dialogs: $(DIALOGS_BIN)
 
 test_c: | $(PRIV_DIR)
 	$(CC) -O1 -g -fsanitize=$(SANITIZE) -fno-omit-frame-pointer -Wall -Wextra -Werror -o ../priv/test_protocol test_protocol.c vitro_protocol.c && $(TEST_RUN_ENV) ../priv/test_protocol && rm -f ../priv/test_protocol
@@ -47,5 +51,11 @@ $(HOST_BIN): $(HOST_SRCS) vitro_driver.h vitro_protocol.h macos/appkit_driver.h 
 		-framework Cocoa -framework CoreText -framework CoreGraphics \
 		-o $(HOST_BIN)
 
+$(DIALOGS_BIN): $(DIALOGS_SRCS) | $(PRIV_DIR)
+	$(CC) $(OBJCFLAGS) \
+		$(DIALOGS_SRCS) \
+		-framework Cocoa -framework UniformTypeIdentifiers \
+		-o $(DIALOGS_BIN)
+
 clean:
-	rm -f $(NIF_SO) $(HOST_BIN)
+	rm -f $(NIF_SO) $(HOST_BIN) $(DIALOGS_BIN)

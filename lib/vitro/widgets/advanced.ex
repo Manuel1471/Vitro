@@ -128,16 +128,20 @@ defmodule Vitro.Widgets.Advanced do
             ""
           end
 
+        header_label = col.label <> indicator
+
         cell_opts =
           %{
             key: {table_key, :col, col.key},
             width: col.width,
-            align: :center
+            align: :center,
+            a11y_role: :button,
+            a11y_label: header_label
           }
           |> maybe_put_event(:on_click, resolve_callback(on_sort, col.key))
 
         UI.row(cell_opts, [
-          UI.text(col.label <> indicator,
+          UI.text(header_label,
             color:
               if(sort_by == col.key,
                 do: Theme.color(theme, :primary),
@@ -356,6 +360,8 @@ defmodule Vitro.Widgets.Advanced do
             theme: theme,
             flex_shrink: 0.0,
             padding: {Theme.space(theme, :xs), Theme.space(theme, :sm)},
+            a11y_role: :button,
+            a11y_label: "Previous Month",
             on_click: resolve_month_nav(on_prev, year, month, -1)
           ),
           UI.text(month_label,
@@ -371,6 +377,8 @@ defmodule Vitro.Widgets.Advanced do
             theme: theme,
             flex_shrink: 0.0,
             padding: {Theme.space(theme, :xs), Theme.space(theme, :sm)},
+            a11y_role: :button,
+            a11y_label: "Next Month",
             on_click: resolve_month_nav(on_next, year, month, 1)
           )
         ]
@@ -423,10 +431,11 @@ defmodule Vitro.Widgets.Advanced do
 
             {%Date{} = date, _d_idx} ->
               selected? = date == selected_date
+              day_iso = Date.to_iso8601(date)
 
               cell_opts =
                 %{
-                  key: {:day, Date.to_iso8601(date)},
+                  key: {:day, day_iso},
                   width: cell_width,
                   height: cell_height,
                   padding: 0.0,
@@ -435,7 +444,9 @@ defmodule Vitro.Widgets.Advanced do
                   flex_shrink: 0.0,
                   border_radius: Theme.radius(theme, :sm),
                   background_color:
-                    if(selected?, do: Theme.color(theme, :primary), else: @transparent)
+                    if(selected?, do: Theme.color(theme, :primary), else: @transparent),
+                  a11y_role: :button,
+                  a11y_label: day_iso
                 }
                 |> maybe_put_event(:on_click, resolve_callback(on_select, date))
 
@@ -572,7 +583,9 @@ defmodule Vitro.Widgets.Advanced do
             border_width: if(active?, do: 2.0, else: 1.0),
             border_color:
               if(active?, do: Theme.color(theme, :focus_ring), else: Theme.color(theme, :border)),
-            background_color: rgba
+            background_color: rgba,
+            a11y_role: :button,
+            a11y_label: rgba_to_hex(rgba)
           }
           |> maybe_put_event(:on_click, resolve_callback(on_select, rgba))
 

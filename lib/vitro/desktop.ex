@@ -300,14 +300,36 @@ defmodule Vitro.Desktop do
 
     defmodule MacOS do
       @moduledoc """
-      macOS `Vitro.Desktop.Dialogs` implementation backed by `osascript`
-      (`choose file`, `choose file name`, and `display alert`).
+      macOS `Vitro.Desktop.Dialogs` implementation backed by the native Cocoa
+      helper (`priv/vitro_macos_dialogs`) when available, falling back to
+      `osascript` (`choose file`, `choose file name`, and `display alert`).
       """
 
       @behaviour Vitro.Desktop.Dialogs
 
       @doc """
-      Opens a native macOS file (or directory) chooser dialog via `osascript`.
+      Returns the path to `priv/vitro_macos_dialogs` if built, or `nil`.
+      """
+      @spec native_helper_path() :: String.t() | nil
+      def native_helper_path do
+        priv_candidate =
+          case :code.priv_dir(:vitro) do
+            {:error, :bad_name} -> Path.expand("../../priv", __DIR__)
+            dir -> List.to_string(dir)
+          end
+
+        primary = Path.join(priv_candidate, "vitro_macos_dialogs")
+
+        if File.regular?(primary) do
+          primary
+        else
+          fallback = Path.expand("../../priv/vitro_macos_dialogs", __DIR__)
+          if File.regular?(fallback), do: fallback, else: nil
+        end
+      end
+
+      @doc """
+      Opens a native macOS file (or directory) chooser dialog.
       """
       @spec open_file() :: Vitro.Desktop.Dialogs.open_result()
       def open_file, do: open_file(__MODULE__, [])
@@ -324,13 +346,10 @@ defmodule Vitro.Desktop do
         opts_map = normalize_opts(opts)
         multiple? = Map.get(opts_map, :multiple, false) == true
 
-        with {:ok, script} <- build_open_file_script(opts_map),
-             {:ok, output} <- run_osascript(script) do
+        with :ok <- Vitro.Desktop.__ensure_macos__(),
+             {:ok, output} <- run_open_dialog(opts_map) do
           if multiple? do
-            paths =
-              output
-              |> String.split(["\r\n", "\n", "\r"], trim: true)
-
+            paths = String.split(output, ["\r\n", "\n", "\r"], trim: true)
             {:ok, paths}
           else
             {:ok, String.trim_trailing(output, "\n") |> String.trim_trailing("\r")}
@@ -339,7 +358,7 @@ defmodule Vitro.Desktop do
       end
 
       @doc """
-      Opens a native macOS save-file dialog via `osascript`.
+      Opens a native macOS save-file dialog.
       """
       @spec save_file() :: Vitro.Desktop.Dialogs.save_result()
       def save_file, do: save_file(__MODULE__, [])
@@ -355,14 +374,14 @@ defmodule Vitro.Desktop do
       def save_file(_server, opts) when is_list(opts) or is_map(opts) do
         opts_map = normalize_opts(opts)
 
-        with {:ok, script} <- build_save_file_script(opts_map),
-             {:ok, output} <- run_osascript(script) do
+        with :ok <- Vitro.Desktop.__ensure_macos__(),
+             {:ok, output} <- run_save_dialog(opts_map) do
           {:ok, String.trim_trailing(output, "\n") |> String.trim_trailing("\r")}
         end
       end
 
       @doc """
-      Displays a native macOS alert dialog via `osascript`.
+      Displays a native macOS alert dialog.
       """
       @spec alert(term() | Vitro.Desktop.Dialogs.dialog_opts() | String.t()) ::
               Vitro.Desktop.Dialogs.alert_result()
@@ -382,8 +401,8 @@ defmodule Vitro.Desktop do
       def alert(_server, opts) when is_list(opts) or is_map(opts) do
         opts_map = normalize_opts(opts)
 
-        with {:ok, script} <- build_alert_script(opts_map),
-             {:ok, output} <- run_osascript(script) do
+        with :ok <- Vitro.Desktop.__ensure_macos__(),
+             {:ok, output} <- run_alert_dialog(opts_map) do
           {:ok, String.trim_trailing(output, "\n") |> String.trim_trailing("\r")}
         end
       end
@@ -534,6 +553,144 @@ defmodule Vitro.Desktop do
           |> String.replace("\t", "\\t")
 
         ~s("#{escaped}")
+      end
+
+      defp run_open_dialog(opts_map) do
+        case native_helper_path() do
+          bin when is_binary(bin) ->
+            with {:ok, args} <- build_open_helper_args(opts_map) do
+              run_native_helper(bin, args)
+            end
+
+          nil ->
+            with {:ok, script} <- build_open_file_script(opts_map) do
+              run_osascript(script)
+            end
+        end
+      end
+
+      defp run_save_dialog(opts_map) do
+        case native_helper_path() do
+          bin when is_binary(bin) ->
+            with {:ok, args} <- build_save_helper_args(opts_map) do
+              run_native_helper(bin, args)
+            end
+
+          nil ->
+            with {:ok, script} <- build_save_file_script(opts_map) do
+              run_osascript(script)
+            end
+        end
+      end
+
+      defp run_alert_dialog(opts_map) do
+        case native_helper_path() do
+          bin when is_binary(bin) ->
+            with {:ok, args} <- build_alert_helper_args(opts_map) do
+              run_native_helper(bin, args)
+            end
+
+          nil ->
+            with {:ok, script} <- build_alert_script(opts_map) do
+              run_osascript(script)
+            end
+        end
+      end
+
+      defp build_open_helper_args(opts_map) do
+        directories? = Map.get(opts_map, :directories, false) == true
+        multiple? = Map.get(opts_map, :multiple, false) == true
+        title = Map.get(opts_map, :title)
+        default_path = Map.get(opts_map, :default_path)
+        filters = if directories?, do: [], else: Map.get(opts_map, :filters, [])
+
+        with :ok <- validate_optional_string(title),
+             :ok <- validate_optional_string(default_path),
+             :ok <- validate_string_list(filters) do
+          args =
+            ["open"]
+            |> maybe_append_pair("--title", title)
+            |> maybe_append_pair("--default-path", default_path)
+            |> maybe_append_flag_arg("--directories", directories?)
+            |> maybe_append_flag_arg("--multiple", multiple?)
+            |> append_repeated_pairs("--filter", filters)
+
+          {:ok, args}
+        end
+      end
+
+      defp build_save_helper_args(opts_map) do
+        title = Map.get(opts_map, :title)
+        default_path = Map.get(opts_map, :default_path)
+        default_name = Map.get(opts_map, :default_name)
+
+        with :ok <- validate_optional_string(title),
+             :ok <- validate_optional_string(default_path),
+             :ok <- validate_optional_string(default_name) do
+          args =
+            ["save"]
+            |> maybe_append_pair("--title", title)
+            |> maybe_append_pair("--default-path", default_path)
+            |> maybe_append_pair("--default-name", default_name)
+
+          {:ok, args}
+        end
+      end
+
+      defp build_alert_helper_args(opts_map) do
+        title = Map.get(opts_map, :title, "Alert")
+        message = Map.get(opts_map, :message, "")
+        kind = Map.get(opts_map, :kind, :info)
+        buttons = Map.get(opts_map, :buttons, ["OK"])
+
+        with :ok <- validate_string(title),
+             :ok <- validate_optional_string(message),
+             :ok <- validate_string_list(buttons) do
+          kind_str =
+            case kind do
+              :warning -> "warning"
+              :error -> "critical"
+              :critical -> "critical"
+              _ -> "info"
+            end
+
+          buttons_list =
+            case buttons do
+              [] -> ["OK"]
+              list -> Enum.take(list, 3)
+            end
+
+          args =
+            ["alert", "--title", title, "--kind", kind_str]
+            |> maybe_append_non_empty_pair("--message", message)
+            |> append_repeated_pairs("--button", buttons_list)
+
+          {:ok, args}
+        end
+      end
+
+      defp run_native_helper(bin, args) do
+        case System.cmd(bin, args, stderr_to_stdout: true) do
+          {output, 0} -> {:ok, output}
+          {_output, 1} -> :cancel
+          {output, code} -> {:error, {:vitro_macos_dialogs_failed, code, String.trim(output)}}
+        end
+      end
+
+      defp maybe_append_pair(args, _flag, nil), do: args
+      defp maybe_append_pair(args, flag, val), do: args ++ [flag, val]
+
+      defp maybe_append_non_empty_pair(args, _flag, nil), do: args
+      defp maybe_append_non_empty_pair(args, _flag, ""), do: args
+      defp maybe_append_non_empty_pair(args, flag, val), do: args ++ [flag, val]
+
+      defp maybe_append_flag_arg(args, _flag, false), do: args
+      defp maybe_append_flag_arg(args, flag, true), do: args ++ [flag]
+
+      defp append_repeated_pairs(args, _flag, []), do: args
+
+      defp append_repeated_pairs(args, flag, values) do
+        args ++ Enum.flat_map(values, &[flag, &1])
       end
 
       defp run_osascript(script) do
