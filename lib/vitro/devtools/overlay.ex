@@ -16,6 +16,8 @@ defmodule Vitro.DevTools.Overlay do
   alias Vitro.Widgets
 
   @default_width 340.0
+  @default_top 12.0
+  @default_right 12.0
   @default_max_tree_lines 12
 
   @doc """
@@ -27,6 +29,8 @@ defmodule Vitro.DevTools.Overlay do
   - `:layout_state` - optional `%Vitro.Layout.State{}` for node frame boxes
   - `:on_close` - event tag emitted by the close/toggle button
   - `:mode` - `:floating` (default, `:absolute` top-right overlay) or `:docked`
+  - `:top` - top offset in points when `mode: :floating` (default `12.0`)
+  - `:right` - right offset in points when `mode: :floating` (default `12.0`)
   - `:width` - panel width in points (default `340.0`)
   - `:max_tree_lines` - max lines shown in ASCII node preview (default `12`)
   - `:theme` - `%Vitro.Theme{}` (defaults to `Vitro.Theme.dark/0`)
@@ -43,7 +47,9 @@ defmodule Vitro.DevTools.Overlay do
     layout_state = Map.get(opts, :layout_state)
     on_close = Map.get(opts, :on_close)
     mode = Map.get(opts, :mode, :floating)
-    width = Map.get(opts, :width, @default_width) * 1.0
+    top = float_opt(opts, :top, @default_top)
+    right = float_opt(opts, :right, @default_right)
+    width = float_opt(opts, :width, @default_width)
     max_tree_lines = Map.get(opts, :max_tree_lines, @default_max_tree_lines)
     overlay_key = Map.get(opts, :key, :devtools_overlay)
 
@@ -178,8 +184,8 @@ defmodule Vitro.DevTools.Overlay do
         _ ->
           %{
             position: :absolute,
-            top: 12.0,
-            right: 12.0,
+            top: top,
+            right: right,
             z_index: 2000
           }
       end
@@ -192,6 +198,9 @@ defmodule Vitro.DevTools.Overlay do
         :layout_state,
         :on_close,
         :mode,
+        :top,
+        :right,
+        :width,
         :max_tree_lines,
         :theme
       ])
@@ -281,6 +290,13 @@ defmodule Vitro.DevTools.Overlay do
 
   defp to_map(opts) when is_map(opts), do: opts
   defp to_map(opts) when is_list(opts), do: Map.new(opts)
+
+  defp float_opt(opts, key, default) do
+    case Map.get(opts, key) do
+      nil -> default
+      val -> val * 1.0
+    end
+  end
 
   defp merge_defaults(opts, defaults), do: Map.merge(defaults, opts)
 end

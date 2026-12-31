@@ -248,7 +248,10 @@ static CAGradientLayer * _Nullable vitro_ios_find_gradient_layer(UIView *view) {
 
 static UIVisualEffectView * _Nullable vitro_ios_find_vibrancy_view(UIView *view) {
     for (UIView *sub in view.subviews) {
-        if (sub.tag == 998877 && [sub isKindOfClass:[UIVisualEffectView class]]) {
+        if ([sub isKindOfClass:[UIVisualEffectView class]] &&
+            (sub.tag == 998877 ||
+             [sub.accessibilityIdentifier isEqualToString:@"vitroVibrancy"] ||
+             [sub.layer.name isEqualToString:@"vitroVibrancy"])) {
             return (UIVisualEffectView *)sub;
         }
     }
@@ -308,6 +311,8 @@ static void vitro_ios_apply_vibrancy(UIView *view, NSString * _Nullable style) {
     if (existing == nil) {
         UIVisualEffectView *vev = [[UIVisualEffectView alloc] initWithEffect:effect];
         vev.tag = 998877;
+        vev.accessibilityIdentifier = @"vitroVibrancy";
+        vev.layer.name = @"vitroVibrancy";
         vev.frame = view.bounds;
         vev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         vev.userInteractionEnabled = NO;
@@ -319,6 +324,9 @@ static void vitro_ios_apply_vibrancy(UIView *view, NSString * _Nullable style) {
         existing.frame = view.bounds;
         existing.layer.cornerRadius = view.layer.cornerRadius;
         existing.clipsToBounds = (view.layer.cornerRadius > 0.0 || view.clipsToBounds);
+        if (view.subviews.firstObject != existing) {
+            [view insertSubview:existing atIndex:0];
+        }
     }
 }
 
@@ -350,6 +358,7 @@ static void vitro_ios_apply_gradient(UIView *view, NSString * _Nullable spec) {
     Class txnCls = vitro_ios_qc_class(@"CATransaction");
     [txnCls begin];
     [txnCls setDisableActions:YES];
+    existing.zPosition = -1000.0;
     existing.colors = cgColors;
     existing.startPoint = startPt;
     existing.endPoint = endPt;
@@ -536,44 +545,12 @@ static void vitro_ios_dispatch_touch(
 
 @end
 
-/* --- UITextField Primitive --- */
+/* --- UITextField / UITextView Primitive --- */
 
-@interface VitroTextField : UITextField <UITextFieldDelegate>
-@property (nonatomic, assign) uint32_t nodeId;
-@property (nonatomic, weak, nullable) VitroUIKitDriver *driver;
-@property (nonatomic, assign) NSInteger maxLength;
-@property (nonatomic, assign) BOOL suppressChange;
-@property (nonatomic, copy, nullable) NSString *placeholderText;
-@property (nonatomic, strong, nullable) UIColor *placeholderColor;
-@property (nonatomic, copy, nullable) NSString *fontFamily;
-@property (nonatomic, assign) CGFloat fontSize;
-@property (nonatomic, assign) UIFontWeight fontWeight;
-@property (nonatomic, assign) BOOL tabularNums;
-@property (nonatomic, strong, nullable) UIColor *focusRingColor;
-@property (nonatomic, strong, nullable) UIColor *baseBorderColor;
-@property (nonatomic, assign) CGFloat baseBorderWidth;
-@property (nonatomic, assign) BOOL isFocused;
-- (void)refreshBorderAppearance;
+@interface VitroSingleLineTextField : UITextField
 @end
 
-@implementation VitroTextField
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self != nil) {
-        _maxLength = -1;
-        _fontSize = 14.0;
-        _fontWeight = UIFontWeightRegular;
-        self.delegate = self;
-        self.borderStyle = UITextBorderStyleNone;
-        self.clipsToBounds = YES;
-        self.font = [UIFont systemFontOfSize:_fontSize weight:_fontWeight];
-        [self addTarget:self
-                      action:@selector(editingChanged:)
-            forControlEvents:UIControlEventEditingChanged];
-    }
-    return self;
-}
+@implementation VitroSingleLineTextField
 
 - (CGRect)textRectForBounds:(CGRect)bounds {
     CGFloat pad = MIN(10.0, MAX(0.0, bounds.size.width * 0.5));
@@ -588,19 +565,195 @@ static void vitro_ios_dispatch_touch(
     return [self textRectForBounds:bounds];
 }
 
+@end
+
+@interface VitroIOSTextInputView : UIView <UITextFieldDelegate, UITextViewDelegate>
+@property (nonatomic, assign) uint32_t nodeId;
+@property (nonatomic, weak, nullable) VitroUIKitDriver *driver;
+@property (nonatomic, strong, nullable) VitroSingleLineTextField *field;
+@property (nonatomic, strong, nullable) UITextView *textView;
+@property (nonatomic, strong, nullable) UILabel *placeholderLabel;
+@property (nonatomic, assign) BOOL isMultiline;
+@property (nonatomic, assign) BOOL isSecure;
+@property (nonatomic, assign) BOOL isDisabled;
+@property (nonatomic, assign) BOOL suppressChange;
+@property (nonatomic, assign) NSInteger maxLength;
+@property (nonatomic, copy) NSString *currentValue;
+@property (nonatomic, copy, nullable) NSString *placeholderText;
+@property (nonatomic, strong, nullable) UIColor *placeholderColor;
+@property (nonatomic, copy, nullable) NSString *fontFamily;
+@property (nonatomic, assign) CGFloat fontSize;
+@property (nonatomic, assign) UIFontWeight fontWeight;
+@property (nonatomic, assign) BOOL tabularNums;
+@property (nonatomic, strong) UIFont *inputFont;
+@property (nonatomic, strong) UIColor *inputColor;
+@property (nonatomic, assign) NSTextAlignment textAlignment;
+@property (nonatomic, strong, nullable) UIColor *focusRingColor;
+@property (nonatomic, strong, nullable) UIColor *baseBorderColor;
+@property (nonatomic, assign) CGFloat baseBorderWidth;
+@property (nonatomic, assign) BOOL isFocused;
+- (void)rebuildControlWithMultiline:(BOOL)multiline;
+- (void)applyPlaceholder;
+- (void)applyFont;
+- (void)setControlledValue:(NSString *)value;
+- (void)refreshBorderAppearance;
+@end
+
+@implementation VitroIOSTextInputView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self != nil) {
+        _maxLength = -1;
+        _fontSize = 14.0;
+        _fontWeight = UIFontWeightRegular;
+        _inputFont = [UIFont systemFontOfSize:_fontSize weight:_fontWeight];
+        _inputColor = UIColor.blackColor;
+        _textAlignment = NSTextAlignmentLeft;
+        _currentValue = @"";
+        self.clipsToBounds = YES;
+        [self rebuildControlWithMultiline:NO];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    _field.delegate = nil;
+    _textView.delegate = nil;
+}
+
+- (void)rebuildControlWithMultiline:(BOOL)multiline {
+    if (self.field != nil) {
+        self.field.delegate = nil;
+        [self.field removeTarget:self
+                          action:@selector(editingChanged:)
+                forControlEvents:UIControlEventEditingChanged];
+        [self.field removeFromSuperview];
+        self.field = nil;
+    }
+    if (self.textView != nil) {
+        self.textView.delegate = nil;
+        [self.textView removeFromSuperview];
+        self.textView = nil;
+    }
+    if (self.placeholderLabel != nil) {
+        [self.placeholderLabel removeFromSuperview];
+        self.placeholderLabel = nil;
+    }
+
+    self.isMultiline = multiline;
+
+    if (multiline) {
+        UITextView *tv = [[UITextView alloc] initWithFrame:self.bounds];
+        tv.delegate = self;
+        tv.backgroundColor = UIColor.clearColor;
+        tv.font = self.inputFont ?: [UIFont systemFontOfSize:14.0];
+        tv.textColor = self.inputColor ?: UIColor.blackColor;
+        tv.tintColor = self.inputColor ?: UIColor.blackColor;
+        tv.textAlignment = self.textAlignment;
+        tv.editable = !self.isDisabled;
+        tv.selectable = YES;
+        tv.textContainerInset = UIEdgeInsetsMake(8.0, 6.0, 8.0, 6.0);
+        self.suppressChange = YES;
+        tv.text = self.currentValue ?: @"";
+        self.suppressChange = NO;
+        self.textView = tv;
+        [self addSubview:tv];
+
+        UILabel *ph = [[UILabel alloc] initWithFrame:CGRectZero];
+        ph.numberOfLines = 0;
+        ph.userInteractionEnabled = NO;
+        ph.backgroundColor = UIColor.clearColor;
+        self.placeholderLabel = ph;
+        [self addSubview:ph];
+        [self applyPlaceholder];
+    } else {
+        VitroSingleLineTextField *tf = [[VitroSingleLineTextField alloc] initWithFrame:self.bounds];
+        tf.delegate = self;
+        tf.borderStyle = UITextBorderStyleNone;
+        tf.backgroundColor = UIColor.clearColor;
+        tf.font = self.inputFont ?: [UIFont systemFontOfSize:14.0];
+        tf.textColor = self.inputColor ?: UIColor.blackColor;
+        tf.textAlignment = self.textAlignment;
+        tf.secureTextEntry = self.isSecure;
+        tf.enabled = !self.isDisabled;
+        self.suppressChange = YES;
+        tf.text = self.currentValue ?: @"";
+        self.suppressChange = NO;
+        [tf addTarget:self
+               action:@selector(editingChanged:)
+             forControlEvents:UIControlEventEditingChanged];
+        self.field = tf;
+        [self addSubview:tf];
+        [self applyPlaceholder];
+    }
+
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    vitro_ios_sync_decorations(self);
+    if (self.isMultiline) {
+        self.textView.frame = self.bounds;
+        if (self.placeholderLabel != nil && self.textView != nil) {
+            UIEdgeInsets inset = self.textView.textContainerInset;
+            CGFloat linePad = self.textView.textContainer.lineFragmentPadding;
+            CGFloat px = inset.left + linePad;
+            CGFloat py = inset.top;
+            CGFloat maxW = MAX(0.0, self.bounds.size.width - px - inset.right - linePad);
+            CGFloat maxH = MAX(0.0, self.bounds.size.height - py - inset.bottom);
+            CGSize fit = [self.placeholderLabel sizeThatFits:CGSizeMake(maxW, maxH)];
+            self.placeholderLabel.frame = CGRectMake(px, py, maxW, MIN(maxH, ceil(fit.height)));
+        }
+    } else if (self.field != nil) {
+        self.field.frame = self.bounds;
+    }
+}
+
+- (void)updateMultilinePlaceholderVisibility {
+    if (self.placeholderLabel == nil) {
+        return;
+    }
+    BOOL empty = (self.currentValue == nil || self.currentValue.length == 0);
+    self.placeholderLabel.hidden =
+        (!empty || self.placeholderText == nil || self.placeholderText.length == 0);
+}
+
 - (void)applyPlaceholder {
     NSString *ph = self.placeholderText ?: @"";
-    if (self.placeholderColor != nil && ph.length > 0) {
-        UIFont *f = self.font ?: [UIFont systemFontOfSize:14.0];
-        NSDictionary *attrs = @{
-            NSForegroundColorAttributeName: self.placeholderColor,
-            NSFontAttributeName: f
-        };
-        self.attributedPlaceholder = [[NSAttributedString alloc] initWithString:ph attributes:attrs];
-    } else {
-        self.attributedPlaceholder = nil;
-        self.placeholder = ph;
+    UIFont *f = self.inputFont ?: [UIFont systemFontOfSize:14.0];
+    if (self.field != nil) {
+        if (self.placeholderColor != nil && ph.length > 0) {
+            NSDictionary *attrs = @{
+                NSForegroundColorAttributeName: self.placeholderColor,
+                NSFontAttributeName: f
+            };
+            self.field.attributedPlaceholder =
+                [[NSAttributedString alloc] initWithString:ph attributes:attrs];
+        } else {
+            self.field.attributedPlaceholder = nil;
+            self.field.placeholder = ph;
+        }
     }
+    if (self.placeholderLabel != nil) {
+        self.placeholderLabel.font = f;
+        self.placeholderLabel.textColor =
+            self.placeholderColor ?: [UIColor placeholderTextColor];
+        self.placeholderLabel.text = ph;
+        self.placeholderLabel.textAlignment = self.textAlignment;
+        [self updateMultilinePlaceholderVisibility];
+        [self setNeedsLayout];
+    }
+}
+
+- (void)applyFont {
+    UIFont *f = vitro_make_uifont(
+        self.fontFamily, self.fontSize, self.fontWeight, self.tabularNums);
+    self.inputFont = f;
+    self.field.font = f;
+    self.textView.font = f;
+    [self applyPlaceholder];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -610,25 +763,43 @@ static void vitro_ios_dispatch_touch(
 
 - (void)setControlledValue:(NSString *)value {
     NSString *next = value ?: @"";
-    if (![(self.text ?: @"") isEqualToString:next]) {
+    self.currentValue = next;
+    if (self.isMultiline) {
+        if (self.textView != nil && self.textView.markedTextRange == nil &&
+            ![(self.textView.text ?: @"") isEqualToString:next]) {
+            self.suppressChange = YES;
+            self.textView.text = next;
+            self.suppressChange = NO;
+        }
+        [self updateMultilinePlaceholderVisibility];
+    } else if (self.field != nil && self.field.markedTextRange == nil &&
+               ![(self.field.text ?: @"") isEqualToString:next]) {
         self.suppressChange = YES;
-        self.text = next;
+        self.field.text = next;
         self.suppressChange = NO;
     }
 }
 
-- (void)editingChanged:(UITextField *)sender {
-    (void)sender;
+- (void)handleTextDidChangeWithString:(NSString *)raw {
     if (self.suppressChange || self.driver == nil || self.nodeId == 0) {
         return;
     }
-    NSString *str = self.text ?: @"";
-    if (self.maxLength > 0 && (NSInteger)str.length > self.maxLength) {
+    NSString *str = raw ?: @"";
+    BOOL hasMarked = self.isMultiline
+        ? (self.textView != nil && self.textView.markedTextRange != nil)
+        : (self.field != nil && self.field.markedTextRange != nil);
+    if (self.maxLength > 0 && (NSInteger)str.length > self.maxLength && !hasMarked) {
         str = [str substringToIndex:(NSUInteger)self.maxLength];
         self.suppressChange = YES;
-        self.text = str;
+        if (self.isMultiline) {
+            self.textView.text = str;
+        } else {
+            self.field.text = str;
+        }
         self.suppressChange = NO;
     }
+    self.currentValue = str;
+    [self updateMultilinePlaceholderVisibility];
 
     NSData *utf8 = [str dataUsingEncoding:NSUTF8StringEncoding];
     vitro_event_t ev;
@@ -640,9 +811,8 @@ static void vitro_ios_dispatch_touch(
     [self.driver emitEvent:&ev];
 }
 
-- (void)textFieldDidBeginEditing:(UITextField *)textField {
-    (void)textField;
-    self.isFocused = YES;
+- (void)emitFocusChanged:(BOOL)focused {
+    self.isFocused = focused;
     [self refreshBorderAppearance];
     if (self.driver == nil || self.nodeId == 0) {
         return;
@@ -651,23 +821,36 @@ static void vitro_ios_dispatch_touch(
     memset(&ev, 0, sizeof(ev));
     ev.type = VITRO_EVENT_FOCUS_CHANGED;
     ev.node_id = self.nodeId;
-    ev.as.focus_changed.focused = true;
+    ev.as.focus_changed.focused = focused;
     [self.driver emitEvent:&ev];
+}
+
+- (void)editingChanged:(UITextField *)sender {
+    [self handleTextDidChangeWithString:sender.text];
+}
+
+- (void)textFieldDidBeginEditing:(UITextField *)textField {
+    (void)textField;
+    [self emitFocusChanged:YES];
 }
 
 - (void)textFieldDidEndEditing:(UITextField *)textField {
     (void)textField;
-    self.isFocused = NO;
-    [self refreshBorderAppearance];
-    if (self.driver == nil || self.nodeId == 0) {
-        return;
-    }
-    vitro_event_t ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = VITRO_EVENT_FOCUS_CHANGED;
-    ev.node_id = self.nodeId;
-    ev.as.focus_changed.focused = false;
-    [self.driver emitEvent:&ev];
+    [self emitFocusChanged:NO];
+}
+
+- (void)textViewDidChange:(UITextView *)textView {
+    [self handleTextDidChangeWithString:textView.text];
+}
+
+- (void)textViewDidBeginEditing:(UITextView *)textView {
+    (void)textView;
+    [self emitFocusChanged:YES];
+}
+
+- (void)textViewDidEndEditing:(UITextView *)textView {
+    (void)textView;
+    [self emitFocusChanged:NO];
 }
 
 - (void)refreshBorderAppearance {
@@ -1097,10 +1280,10 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
             break;
         }
         case VITRO_PRIM_TEXT_INPUT: {
-            VitroTextField *tf = [[VitroTextField alloc] initWithFrame:CGRectZero];
-            tf.nodeId = nodeId;
-            tf.driver = self;
-            entry.view = tf;
+            VitroIOSTextInputView *ti = [[VitroIOSTextInputView alloc] initWithFrame:CGRectZero];
+            ti.nodeId = nodeId;
+            ti.driver = self;
+            entry.view = ti;
             break;
         }
         case VITRO_PRIM_IMAGE: {
@@ -1182,20 +1365,20 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
         vitro_ios_apply_gradient(view, vitro_ios_string_from_val(&prop->value));
     } else if (vitro_ios_key_equals(prop, "border_color")) {
         UIColor *c = vitro_ios_color_from_val(&prop->value);
-        if ([view isKindOfClass:[VitroTextField class]]) {
-            VitroTextField *tf = (VitroTextField *)view;
-            tf.baseBorderColor = c;
-            [tf refreshBorderAppearance];
+        if ([view isKindOfClass:[VitroIOSTextInputView class]]) {
+            VitroIOSTextInputView *ti = (VitroIOSTextInputView *)view;
+            ti.baseBorderColor = c;
+            [ti refreshBorderAppearance];
         } else {
             view.layer.borderColor = c ? c.CGColor : nil;
         }
     } else if (vitro_ios_key_equals(prop, "border_width")) {
         double bw = vitro_ios_number_from_val(&prop->value, 0.0);
         CGFloat width = (CGFloat)(bw > 0.0 ? bw : 0.0);
-        if ([view isKindOfClass:[VitroTextField class]]) {
-            VitroTextField *tf = (VitroTextField *)view;
-            tf.baseBorderWidth = width;
-            [tf refreshBorderAppearance];
+        if ([view isKindOfClass:[VitroIOSTextInputView class]]) {
+            VitroIOSTextInputView *ti = (VitroIOSTextInputView *)view;
+            ti.baseBorderWidth = width;
+            [ti refreshBorderAppearance];
         } else {
             view.layer.borderWidth = width;
         }
@@ -1220,12 +1403,22 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     for (uint16_t i = 0; i < count; i++) {
         if (vitro_ios_key_equals(&props[i], "animate_ms")) {
             [self applyCommonLayerProp:&props[i] toView:entry.view];
+        } else if (entry.primitive == VITRO_PRIM_TEXT_INPUT &&
+                   vitro_ios_key_equals(&props[i], "multiline")) {
+            VitroIOSTextInputView *ti = (VitroIOSTextInputView *)entry.view;
+            BOOL ml = vitro_ios_bool_from_val(&props[i].value, NO);
+            if (ml != ti.isMultiline) {
+                [ti rebuildControlWithMultiline:ml];
+            }
         }
     }
 
     for (uint16_t i = 0; i < count; i++) {
         const vitro_prop_t *p = &props[i];
         if (vitro_ios_key_equals(p, "animate_ms")) {
+            continue;
+        }
+        if (entry.primitive == VITRO_PRIM_TEXT_INPUT && vitro_ios_key_equals(p, "multiline")) {
             continue;
         }
         [self applyCommonLayerProp:p toView:entry.view];
@@ -1310,55 +1503,60 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
                 break;
             }
             case VITRO_PRIM_TEXT_INPUT: {
-                VitroTextField *tf = (VitroTextField *)entry.view;
+                VitroIOSTextInputView *ti = (VitroIOSTextInputView *)entry.view;
                 if (vitro_ios_key_equals(p, "value")) {
-                    [tf setControlledValue:vitro_ios_string_from_val(&p->value) ?: @""];
+                    [ti setControlledValue:vitro_ios_string_from_val(&p->value) ?: @""];
                 } else if (vitro_ios_key_equals(p, "placeholder")) {
-                    tf.placeholderText = vitro_ios_string_from_val(&p->value) ?: @"";
-                    [tf applyPlaceholder];
+                    ti.placeholderText = vitro_ios_string_from_val(&p->value) ?: @"";
+                    [ti applyPlaceholder];
                 } else if (vitro_ios_key_equals(p, "placeholder_color")) {
-                    tf.placeholderColor = vitro_ios_color_from_val(&p->value);
-                    [tf applyPlaceholder];
+                    ti.placeholderColor = vitro_ios_color_from_val(&p->value);
+                    [ti applyPlaceholder];
                 } else if (vitro_ios_key_equals(p, "focus_ring_color")) {
-                    tf.focusRingColor = vitro_ios_color_from_val(&p->value);
-                    [tf refreshBorderAppearance];
+                    ti.focusRingColor = vitro_ios_color_from_val(&p->value);
+                    [ti refreshBorderAppearance];
                 } else if (vitro_ios_key_equals(p, "secure")) {
-                    tf.secureTextEntry = vitro_ios_bool_from_val(&p->value, NO);
+                    ti.isSecure = vitro_ios_bool_from_val(&p->value, NO);
+                    ti.field.secureTextEntry = ti.isSecure;
                 } else if (vitro_ios_key_equals(p, "disabled")) {
-                    tf.enabled = !vitro_ios_bool_from_val(&p->value, NO);
-                } else if (vitro_ios_key_equals(p, "max_length") && p->value.type == VITRO_VAL_INT64) {
-                    tf.maxLength = (NSInteger)p->value.as.int64_val;
+                    ti.isDisabled = vitro_ios_bool_from_val(&p->value, NO);
+                    ti.field.enabled = !ti.isDisabled;
+                    ti.textView.editable = !ti.isDisabled;
+                } else if (vitro_ios_key_equals(p, "max_length")) {
+                    if (p->value.type == VITRO_VAL_INT64 && p->value.as.int64_val >= 0) {
+                        ti.maxLength = (NSInteger)p->value.as.int64_val;
+                    } else {
+                        ti.maxLength = -1;
+                    }
                 } else if (vitro_ios_key_equals(p, "color")) {
-                    tf.textColor = vitro_ios_color_from_val(&p->value) ?: UIColor.blackColor;
+                    ti.inputColor = vitro_ios_color_from_val(&p->value) ?: UIColor.blackColor;
+                    ti.field.textColor = ti.inputColor;
+                    ti.textView.textColor = ti.inputColor;
+                    ti.textView.tintColor = ti.inputColor;
                 } else if (vitro_ios_key_equals(p, "font_family")) {
-                    tf.fontFamily = vitro_ios_string_from_val(&p->value);
-                    tf.font = vitro_make_uifont(
-                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
-                    [tf applyPlaceholder];
+                    ti.fontFamily = vitro_ios_string_from_val(&p->value);
+                    [ti applyFont];
                 } else if (vitro_ios_key_equals(p, "font_size")) {
-                    tf.fontSize = (CGFloat)vitro_ios_number_from_val(&p->value, 14.0);
-                    tf.font = vitro_make_uifont(
-                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
-                    [tf applyPlaceholder];
+                    ti.fontSize = (CGFloat)vitro_ios_number_from_val(&p->value, 14.0);
+                    [ti applyFont];
                 } else if (vitro_ios_key_equals(p, "font_weight")) {
-                    tf.fontWeight = vitro_uifont_weight(&p->value);
-                    tf.font = vitro_make_uifont(
-                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
-                    [tf applyPlaceholder];
+                    ti.fontWeight = vitro_uifont_weight(&p->value);
+                    [ti applyFont];
                 } else if (vitro_ios_key_equals(p, "tabular_nums")) {
-                    tf.tabularNums = vitro_ios_bool_from_val(&p->value, NO);
-                    tf.font = vitro_make_uifont(
-                        tf.fontFamily, tf.fontSize, tf.fontWeight, tf.tabularNums);
-                    [tf applyPlaceholder];
+                    ti.tabularNums = vitro_ios_bool_from_val(&p->value, NO);
+                    [ti applyFont];
                 } else if (vitro_ios_key_equals(p, "align")) {
                     NSString *al = vitro_ios_string_from_val(&p->value);
                     if ([al isEqualToString:@"center"]) {
-                        tf.textAlignment = NSTextAlignmentCenter;
+                        ti.textAlignment = NSTextAlignmentCenter;
                     } else if ([al isEqualToString:@"right"]) {
-                        tf.textAlignment = NSTextAlignmentRight;
+                        ti.textAlignment = NSTextAlignmentRight;
                     } else {
-                        tf.textAlignment = NSTextAlignmentLeft;
+                        ti.textAlignment = NSTextAlignmentLeft;
                     }
+                    ti.field.textAlignment = ti.textAlignment;
+                    ti.textView.textAlignment = ti.textAlignment;
+                    ti.placeholderLabel.textAlignment = ti.textAlignment;
                 }
                 break;
             }
@@ -1677,7 +1875,14 @@ static int vitro_ios_op_cb(const vitro_op_t *op, void *userdata) {
 }
 
 - (int)applyBatchBytes:(const uint8_t *)buf length:(size_t)len {
-    return vitro_protocol_decode_batch(buf, len, vitro_ios_op_cb, (__bridge void *)self);
+    @autoreleasepool {
+        Class txnCls = vitro_ios_qc_class(@"CATransaction");
+        [txnCls begin];
+        [txnCls setDisableActions:YES];
+        int rc = vitro_protocol_decode_batch(buf, len, vitro_ios_op_cb, (__bridge void *)self);
+        [txnCls commit];
+        return rc;
+    }
 }
 
 @end

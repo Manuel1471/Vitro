@@ -415,6 +415,8 @@ defmodule VitroShowcaseApp do
             profiler: read_profiler(state.profiler_ets),
             on_close: :toggle_devtools,
             mode: :floating,
+            top: if(mobile?, do: 62.0, else: 12.0),
+            right: 12.0,
             width: if(mobile?, do: min(350.0, vw - 24.0), else: 340.0),
             theme: theme
           )
@@ -780,13 +782,31 @@ defmodule VitroShowcaseApp do
               ])
             ]),
             row([key: :mobile_header_actions, align: :center, gap: 6.0, flex_shrink: 0.0], [
-              Widgets.button(if(state.theme_mode == :dark, do: "☀", else: "☾"),
-                key: :mobile_theme_btn,
-                variant: :ghost,
-                padding: {4.0, 8.0},
-                flex_shrink: 0.0,
-                on_click: :toggle_theme_mode,
-                theme: theme
+              box(
+                [
+                  key: :mobile_theme_btn,
+                  width: 34.0,
+                  height: 28.0,
+                  flex_shrink: 0.0,
+                  align: :center,
+                  justify: :center,
+                  border_radius: 6.0,
+                  background_color: Theme.color(theme, :surface_alt),
+                  border_width: 1.0,
+                  border_color: Theme.color(theme, :border),
+                  on_click: :toggle_theme_mode,
+                  a11y_role: :button,
+                  a11y_label: "Toggle Theme"
+                ],
+                [
+                  image(
+                    key: :mobile_theme_icon,
+                    symbol: if(state.theme_mode == :dark, do: "sun.max.fill", else: "moon.fill"),
+                    symbol_color: Theme.color(theme, :primary),
+                    width: 15.0,
+                    height: 15.0
+                  )
+                ]
               ),
               Widgets.button("Dev",
                 key: :mobile_devtools_btn,
@@ -819,6 +839,7 @@ defmodule VitroShowcaseApp do
         flex_grow: 1.0,
         direction: :column,
         gap: 12.0,
+        padding: {0.0, 0.0, 36.0, 0.0},
         content_width: content_w,
         content_height: mobile_content_height(state.active_tab),
         show_scrollbars: true,
@@ -3200,7 +3221,7 @@ defmodule VitroShowcaseApp do
   defp normalize_viewport({w, h}) when is_number(w) and is_number(h), do: {w * 1.0, h * 1.0}
   defp normalize_viewport(_), do: {1120.0, 720.0}
 
-  defp mobile_content_height(:live), do: 780.0
+  defp mobile_content_height(:live), do: 816.0
   defp mobile_content_height(:form), do: 1200.0
   defp mobile_content_height(:otp), do: 580.0
   defp mobile_content_height(:stress), do: 720.0

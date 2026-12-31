@@ -166,5 +166,22 @@ defmodule Vitro.AdvancedWidgetsTest do
       assert Memory.node_count(driver) > 5
       assert Enum.any?(event_map, fn {_id, evs} -> evs[:on_click] == :close_overlay end)
     end
+
+    test "supports optional :top and :right in :floating mode with 12.0 defaults" do
+      default_floating = Overlay.render()
+      assert default_floating.layout[:position] == :absolute
+      assert default_floating.layout[:top] == 12.0
+      assert default_floating.layout[:right] == 12.0
+
+      mobile_floating = Overlay.render(top: 62.0, right: 16)
+      assert mobile_floating.layout[:position] == :absolute
+      assert mobile_floating.layout[:top] == 62.0
+      assert mobile_floating.layout[:right] == 16.0
+
+      docked = Overlay.render(mode: :docked, top: 62.0, right: 16.0)
+      assert docked.layout[:position] == :relative
+      refute Map.has_key?(docked.layout, :top)
+      refute Map.has_key?(docked.layout, :right)
+    end
   end
 end
