@@ -1845,6 +1845,7 @@ static float vitro_read_f32_be(const uint8_t *p) {
 
     BOOL fontDirty = NO;
     BOOL textDirty = NO;
+    BOOL alignDirty = NO;
     BOOL scrollDirty = NO;
 
     /* Apply animate_ms first so unordered prop maps animate color/opacity in the same batch. */
@@ -1982,6 +1983,7 @@ static float vitro_read_f32_be(const uint8_t *p) {
                         tf.alignment = NSTextAlignmentLeft;
                     }
                     textDirty = YES;
+                    alignDirty = YES;
                 } else if (vitro_key_equals(p, "max_lines")) {
                     if (p->value.type == VITRO_VAL_INT64 && p->value.as.int64_val > 0) {
                         tf.maximumNumberOfLines = (NSInteger)p->value.as.int64_val;
@@ -2144,6 +2146,11 @@ static float vitro_read_f32_be(const uint8_t *p) {
         [(VitroTextField *)entry.view applyTextContentAndAttributes];
     }
 
+    if (alignDirty && entry.primitive == VITRO_PRIM_TEXT &&
+        (entry.absW > 0.0 || entry.absH > 0.0)) {
+        [self syncFrameForEntry:entry];
+    }
+
     if (scrollDirty && entry.primitive == VITRO_PRIM_SCROLL_VIEW) {
         VitroScrollView *sv = (VitroScrollView *)entry.view;
         NSPoint target = sv.contentView.bounds.origin;
@@ -2180,10 +2187,17 @@ static float vitro_read_f32_be(const uint8_t *p) {
     CGFloat localW = (entry.absW > 0.0 && isfinite(entry.absW)) ? entry.absW : 0.0;
     CGFloat localH = (entry.absH > 0.0 && isfinite(entry.absH)) ? entry.absH : 0.0;
     if (entry.primitive == VITRO_PRIM_TEXT) {
+        VitroTextField *tf = (VitroTextField *)entry.view;
         if (localW > 0.0) {
+            if (tf.alignment == NSTextAlignmentCenter) {
+                localX -= 2.0;
+            }
             localW += 4.0;
         }
         if (localH > 0.0) {
+            if (tf.alignment == NSTextAlignmentCenter) {
+                localY -= 1.0;
+            }
             localH += 2.0;
         }
     }

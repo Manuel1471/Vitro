@@ -208,13 +208,13 @@ static NSImage *vitro_create_app_icon(void) {
         [innerHighlight stroke];
         [NSGraphicsContext restoreGraphicsState];
 
-        /* Stylized geometric crystal "V" emblem centered in the squircle */
-        NSPoint topLeftOuter = NSMakePoint(124.0, 370.0);
-        NSPoint topLeftInner = NSMakePoint(194.0, 370.0);
-        NSPoint centerNotch = NSMakePoint(256.0, 214.0);
-        NSPoint topRightInner = NSMakePoint(318.0, 370.0);
-        NSPoint topRightOuter = NSMakePoint(388.0, 370.0);
-        NSPoint bottomApex = NSMakePoint(256.0, 124.0);
+        /* Stylized geometric crystal "V" emblem optically centered in the squircle */
+        NSPoint topLeftOuter = NSMakePoint(126.0, 384.0);
+        NSPoint topLeftInner = NSMakePoint(196.0, 384.0);
+        NSPoint centerNotch = NSMakePoint(256.0, 224.0);
+        NSPoint topRightInner = NSMakePoint(316.0, 384.0);
+        NSPoint topRightOuter = NSMakePoint(386.0, 384.0);
+        NSPoint bottomApex = NSMakePoint(256.0, 136.0);
 
         NSBezierPath *vSilhouette = [NSBezierPath bezierPath];
         [vSilhouette moveToPoint:topLeftOuter];

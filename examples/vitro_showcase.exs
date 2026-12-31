@@ -482,8 +482,9 @@ defmodule VitroShowcaseApp do
           box(
             [
               key: :brand_badge,
-              width: 38.0,
-              height: 38.0,
+              width: 36.0,
+              height: 36.0,
+              padding: 0.0,
               border_radius: 10.0,
               align: :center,
               justify: :center,
@@ -493,7 +494,8 @@ defmodule VitroShowcaseApp do
             [
               text("V",
                 key: :brand_letter,
-                font_size: 18.0,
+                width: 36.0,
+                font_size: 20.0,
                 font_weight: :bold,
                 align: :center,
                 color: {:rgba, 255, 255, 255, 255}
@@ -718,6 +720,7 @@ defmodule VitroShowcaseApp do
                   key: :mobile_brand_badge,
                   width: 30.0,
                   height: 30.0,
+                  padding: 0.0,
                   flex_shrink: 0.0,
                   border_radius: 8.0,
                   align: :center,
@@ -727,7 +730,8 @@ defmodule VitroShowcaseApp do
                 [
                   text("V",
                     key: :mobile_brand_letter,
-                    font_size: 15.0,
+                    width: 30.0,
+                    font_size: 16.0,
                     font_weight: :bold,
                     align: :center,
                     color: {:rgba, 255, 255, 255, 255}
@@ -1438,6 +1442,7 @@ defmodule VitroShowcaseApp do
                 font_size: 12.0,
                 font_weight: if(selected?, do: :bold, else: :medium),
                 tabular_nums: true,
+                align: :center,
                 flex_shrink: 0.0,
                 color:
                   if(selected?, do: Theme.color(theme, :primary), else: Theme.color(theme, :text))

@@ -1215,6 +1215,7 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     }
 
     BOOL textDirty = NO;
+    BOOL alignDirty = NO;
 
     for (uint16_t i = 0; i < count; i++) {
         if (vitro_ios_key_equals(&props[i], "animate_ms")) {
@@ -1304,6 +1305,7 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
                         lbl.textAlignment = NSTextAlignmentLeft;
                     }
                     textDirty = YES;
+                    alignDirty = YES;
                 }
                 break;
             }
@@ -1445,6 +1447,11 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     if (textDirty && entry.primitive == VITRO_PRIM_TEXT) {
         [(VitroLabel *)entry.view applyTextContentAndAttributes];
     }
+
+    if (alignDirty && entry.primitive == VITRO_PRIM_TEXT &&
+        (entry.absW > 0.0 || entry.absH > 0.0)) {
+        [self syncFrameForEntry:entry];
+    }
 }
 
 - (void)syncFrameForEntry:(VitroIOSNodeEntry *)entry {
@@ -1465,10 +1472,17 @@ static float vitro_ios_read_f32_be(const uint8_t *p) {
     CGFloat localW = (entry.absW > 0.0 && isfinite(entry.absW)) ? entry.absW : 0.0;
     CGFloat localH = (entry.absH > 0.0 && isfinite(entry.absH)) ? entry.absH : 0.0;
     if (entry.primitive == VITRO_PRIM_TEXT) {
+        VitroLabel *lbl = (VitroLabel *)entry.view;
         if (localW > 0.0) {
+            if (lbl.textAlignment == NSTextAlignmentCenter) {
+                localX -= 2.0;
+            }
             localW += 4.0;
         }
         if (localH > 0.0) {
+            if (lbl.textAlignment == NSTextAlignmentCenter) {
+                localY -= 1.0;
+            }
             localH += 2.0;
         }
     }
