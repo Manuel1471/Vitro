@@ -3,8 +3,47 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
+#import <os/lock.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
+
+#define VITRO_CT_FONT_CACHE_SIZE 64
+#define VITRO_CT_FONT_FAMILY_MAX 128
+#define VITRO_CT_PARA_CACHE_SIZE 16
+
+typedef struct vitro_ct_font_slot {
+    bool used;
+    bool is_system;
+    uint8_t weight;
+    uint16_t family_len;
+    uint64_t family_hash;
+    CGFloat size;
+    uint64_t last_used;
+    CTFontRef font;
+    char family[VITRO_CT_FONT_FAMILY_MAX];
+} vitro_ct_font_slot_t;
+
+typedef struct vitro_ct_para_slot {
+    bool used;
+    CGFloat min_line_h;
+    uint64_t last_used;
+    CTParagraphStyleRef style;
+} vitro_ct_para_slot_t;
+
+static os_unfair_lock g_ct_cache_lock = OS_UNFAIR_LOCK_INIT;
+static vitro_ct_font_slot_t g_ct_font_cache[VITRO_CT_FONT_CACHE_SIZE];
+static vitro_ct_para_slot_t g_ct_para_cache[VITRO_CT_PARA_CACHE_SIZE];
+static uint64_t g_ct_cache_clock = 0;
+
+static uint64_t vitro_fnv1a_64(const char *data, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 
 static CGFloat vitro_ct_weight_value(uint8_t weight) {
     switch (weight) {
@@ -126,11 +165,172 @@ static CTFontRef vitro_create_ct_font(
     return base;
 }
 
+static CTFontRef vitro_cached_ct_font(
+    const char *family,
+    size_t family_len,
+    CGFloat size,
+    uint8_t weight
+) {
+    bool is_sys = vitro_is_system_family(family, family_len);
+    if (!is_sys && family_len > VITRO_CT_FONT_FAMILY_MAX) {
+        return vitro_create_ct_font(family, family_len, size, weight);
+    }
+
+    uint16_t norm_len = is_sys ? 0 : (uint16_t)family_len;
+    uint64_t hash = is_sys ? 0 : vitro_fnv1a_64(family, family_len);
+
+    os_unfair_lock_lock(&g_ct_cache_lock);
+    for (size_t i = 0; i < VITRO_CT_FONT_CACHE_SIZE; i++) {
+        vitro_ct_font_slot_t *slot = &g_ct_font_cache[i];
+        if (slot->used &&
+            slot->is_system == is_sys &&
+            slot->weight == weight &&
+            slot->family_len == norm_len &&
+            slot->family_hash == hash &&
+            slot->size == size &&
+            (is_sys || norm_len == 0 || memcmp(slot->family, family, norm_len) == 0)) {
+            slot->last_used = ++g_ct_cache_clock;
+            CTFontRef ret = (CTFontRef)CFRetain(slot->font);
+            os_unfair_lock_unlock(&g_ct_cache_lock);
+            return ret;
+        }
+    }
+    os_unfair_lock_unlock(&g_ct_cache_lock);
+
+    CTFontRef created = vitro_create_ct_font(family, family_len, size, weight);
+    if (created == NULL) {
+        return NULL;
+    }
+
+    CTFontRef evicted = NULL;
+    CTFontRef ret = NULL;
+
+    os_unfair_lock_lock(&g_ct_cache_lock);
+    for (size_t i = 0; i < VITRO_CT_FONT_CACHE_SIZE; i++) {
+        vitro_ct_font_slot_t *slot = &g_ct_font_cache[i];
+        if (slot->used &&
+            slot->is_system == is_sys &&
+            slot->weight == weight &&
+            slot->family_len == norm_len &&
+            slot->family_hash == hash &&
+            slot->size == size &&
+            (is_sys || norm_len == 0 || memcmp(slot->family, family, norm_len) == 0)) {
+            slot->last_used = ++g_ct_cache_clock;
+            ret = (CTFontRef)CFRetain(slot->font);
+            os_unfair_lock_unlock(&g_ct_cache_lock);
+            CFRelease(created);
+            return ret;
+        }
+    }
+
+    size_t target_idx = 0;
+    uint64_t min_used = UINT64_MAX;
+    for (size_t i = 0; i < VITRO_CT_FONT_CACHE_SIZE; i++) {
+        if (!g_ct_font_cache[i].used) {
+            target_idx = i;
+            break;
+        }
+        if (g_ct_font_cache[i].last_used < min_used) {
+            min_used = g_ct_font_cache[i].last_used;
+            target_idx = i;
+        }
+    }
+
+    vitro_ct_font_slot_t *target = &g_ct_font_cache[target_idx];
+    if (target->used) {
+        evicted = target->font;
+    }
+    target->used = true;
+    target->is_system = is_sys;
+    target->weight = weight;
+    target->family_len = norm_len;
+    target->family_hash = hash;
+    target->size = size;
+    target->last_used = ++g_ct_cache_clock;
+    target->font = created;
+    if (!is_sys && norm_len > 0) {
+        memcpy(target->family, family, norm_len);
+    }
+    ret = (CTFontRef)CFRetain(created);
+    os_unfair_lock_unlock(&g_ct_cache_lock);
+
+    if (evicted != NULL) {
+        CFRelease(evicted);
+    }
+    return ret;
+}
+
+static CTParagraphStyleRef vitro_cached_ct_paragraph_style(CGFloat min_line_h) {
+    os_unfair_lock_lock(&g_ct_cache_lock);
+    for (size_t i = 0; i < VITRO_CT_PARA_CACHE_SIZE; i++) {
+        vitro_ct_para_slot_t *slot = &g_ct_para_cache[i];
+        if (slot->used && slot->min_line_h == min_line_h) {
+            slot->last_used = ++g_ct_cache_clock;
+            CTParagraphStyleRef ret = (CTParagraphStyleRef)CFRetain(slot->style);
+            os_unfair_lock_unlock(&g_ct_cache_lock);
+            return ret;
+        }
+    }
+    os_unfair_lock_unlock(&g_ct_cache_lock);
+
+    CTParagraphStyleSetting para_settings[] = {
+        {kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &min_line_h}
+    };
+    CTParagraphStyleRef created = CTParagraphStyleCreate(para_settings, 1);
+    if (created == NULL) {
+        return NULL;
+    }
+
+    CTParagraphStyleRef evicted = NULL;
+    CTParagraphStyleRef ret = NULL;
+
+    os_unfair_lock_lock(&g_ct_cache_lock);
+    for (size_t i = 0; i < VITRO_CT_PARA_CACHE_SIZE; i++) {
+        vitro_ct_para_slot_t *slot = &g_ct_para_cache[i];
+        if (slot->used && slot->min_line_h == min_line_h) {
+            slot->last_used = ++g_ct_cache_clock;
+            ret = (CTParagraphStyleRef)CFRetain(slot->style);
+            os_unfair_lock_unlock(&g_ct_cache_lock);
+            CFRelease(created);
+            return ret;
+        }
+    }
+
+    size_t target_idx = 0;
+    uint64_t min_used = UINT64_MAX;
+    for (size_t i = 0; i < VITRO_CT_PARA_CACHE_SIZE; i++) {
+        if (!g_ct_para_cache[i].used) {
+            target_idx = i;
+            break;
+        }
+        if (g_ct_para_cache[i].last_used < min_used) {
+            min_used = g_ct_para_cache[i].last_used;
+            target_idx = i;
+        }
+    }
+
+    vitro_ct_para_slot_t *target = &g_ct_para_cache[target_idx];
+    if (target->used) {
+        evicted = target->style;
+    }
+    target->used = true;
+    target->min_line_h = min_line_h;
+    target->last_used = ++g_ct_cache_clock;
+    target->style = created;
+    ret = (CTParagraphStyleRef)CFRetain(created);
+    os_unfair_lock_unlock(&g_ct_cache_lock);
+
+    if (evicted != NULL) {
+        CFRelease(evicted);
+    }
+    return ret;
+}
+
 static void vitro_measure_single(const vitro_text_query_t *q, vitro_text_result_t *out) {
     double font_size = (q->font_size > 0.0 && isfinite(q->font_size)) ? q->font_size : 14.0;
     double line_height = (q->line_height > 0.0 && isfinite(q->line_height)) ? q->line_height : 1.2;
 
-    CTFontRef font = vitro_create_ct_font(
+    CTFontRef font = vitro_cached_ct_font(
         q->font_family,
         q->font_family_len,
         (CGFloat)font_size,
@@ -181,10 +381,7 @@ static void vitro_measure_single(const vitro_text_query_t *q, vitro_text_result_
     }
 
     CGFloat min_line_h = (CGFloat)(font_size * line_height);
-    CTParagraphStyleSetting para_settings[] = {
-        {kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &min_line_h}
-    };
-    CTParagraphStyleRef para_style = CTParagraphStyleCreate(para_settings, 1);
+    CTParagraphStyleRef para_style = vitro_cached_ct_paragraph_style(min_line_h);
 
     CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(
         kCFAllocatorDefault,

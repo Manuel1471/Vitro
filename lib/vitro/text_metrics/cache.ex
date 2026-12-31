@@ -16,7 +16,23 @@ defmodule Vitro.TextMetrics.Cache do
   @hit_slot 1
   @miss_slot 2
 
-  @type cache_ref :: GenServer.server()
+  defmodule Handle do
+    @moduledoc """
+    Direct lock-free handle to a `Vitro.TextMetrics.Cache` ETS table and atomics.
+    """
+
+    defstruct [:table, :atomics, :measurer, :max_entries, :server_pid]
+
+    @type t :: %__MODULE__{
+            table: :ets.table(),
+            atomics: :atomics.atomics_ref(),
+            measurer: module(),
+            max_entries: non_neg_integer(),
+            server_pid: pid()
+          }
+  end
+
+  @type cache_ref :: GenServer.server() | Handle.t()
   @type stats :: %{
           size: non_neg_integer(),
           hits: non_neg_integer(),
@@ -48,11 +64,25 @@ defmodule Vitro.TextMetrics.Cache do
   end
 
   @doc """
+  Resolves a `%Vitro.TextMetrics.Cache.Handle{}` for lock-free ETS reads without
+  subsequent `GenServer` calls, even when the cache process is unnamed.
+  """
+  @spec handle(cache_ref()) :: Handle.t()
+  def handle(cache), do: get_handle(cache)
+
+  @doc """
   Measures a single `query`, serving cached results directly from ETS on hits.
   """
   @spec measure(cache_ref(), Query.t()) :: Result.t()
   def measure(cache, %Query{} = query) do
-    {table, atomics, measurer, max_entries, server_pid} = get_handle(cache)
+    %Handle{
+      table: table,
+      atomics: atomics,
+      measurer: measurer,
+      max_entries: max_entries,
+      server_pid: server_pid
+    } = get_handle(cache)
+
     key = Query.cache_key(query)
 
     case :ets.lookup(table, key) do
@@ -84,7 +114,13 @@ defmodule Vitro.TextMetrics.Cache do
   def measure_batch(_cache, []), do: []
 
   def measure_batch(cache, queries) when is_list(queries) do
-    {table, atomics, measurer, max_entries, server_pid} = get_handle(cache)
+    %Handle{
+      table: table,
+      atomics: atomics,
+      measurer: measurer,
+      max_entries: max_entries,
+      server_pid: server_pid
+    } = get_handle(cache)
 
     {entries_rev, _seen, miss_keys_rev, miss_queries_rev, hits, misses} =
       scan_queries(queries, table, [], %{}, [], [], 0, 0)
@@ -115,7 +151,7 @@ defmodule Vitro.TextMetrics.Cache do
   """
   @spec stats(cache_ref()) :: stats()
   def stats(cache) do
-    {table, atomics, _measurer, _max_entries, _server_pid} = get_handle(cache)
+    %Handle{table: table, atomics: atomics} = get_handle(cache)
 
     %{
       size: max(0, :ets.info(table, :size) - 1),
@@ -128,6 +164,10 @@ defmodule Vitro.TextMetrics.Cache do
   Removes all cached entries and resets hit and miss counters to `0`.
   """
   @spec clear(cache_ref()) :: :ok
+  def clear(%Handle{server_pid: server_pid}) do
+    GenServer.call(server_pid, :clear)
+  end
+
   def clear(cache) do
     GenServer.call(cache, :clear)
   end
@@ -155,19 +195,27 @@ defmodule Vitro.TextMetrics.Cache do
     atomics = :atomics.new(2, signed: false)
     :ets.insert(table, {:__meta__, atomics, measurer, max_entries, self()})
 
+    handle = %Handle{
+      table: table,
+      atomics: atomics,
+      measurer: measurer,
+      max_entries: max_entries,
+      server_pid: self()
+    }
+
     {:ok,
      %{
        table: table,
        atomics: atomics,
        measurer: measurer,
-       max_entries: max_entries
+       max_entries: max_entries,
+       handle: handle
      }}
   end
 
   @impl true
   def handle_call(:get_handle, _from, state) do
-    handle = {state.table, state.atomics, state.measurer, state.max_entries, self()}
-    {:reply, handle, state}
+    {:reply, state.handle, state}
   end
 
   def handle_call(:clear, _from, state) do
@@ -184,10 +232,18 @@ defmodule Vitro.TextMetrics.Cache do
 
   ## Private helpers
 
+  defp get_handle(%Handle{} = handle), do: handle
+
   defp get_handle(cache) when is_atom(cache) do
     case :ets.lookup(cache, :__meta__) do
       [{:__meta__, atomics, measurer, max_entries, server_pid}] ->
-        {cache, atomics, measurer, max_entries, server_pid}
+        %Handle{
+          table: cache,
+          atomics: atomics,
+          measurer: measurer,
+          max_entries: max_entries,
+          server_pid: server_pid
+        }
 
       [] ->
         GenServer.call(cache, :get_handle)

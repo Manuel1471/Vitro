@@ -18,6 +18,14 @@ defmodule Vitro.Precompiled do
     "x86_64-pc-windows-gnu"
   ]
 
+  @triple_artifacts %{
+    "aarch64-apple-darwin" => ["vitro_macos_host", "vitro_macos_nif.so"],
+    "x86_64-apple-darwin" => ["vitro_macos_host", "vitro_macos_nif.so"],
+    "x86_64-unknown-linux-gnu" => ["vitro_linux_host", "vitro_linux_nif.so"],
+    "aarch64-unknown-linux-gnu" => ["vitro_linux_host", "vitro_linux_nif.so"],
+    "x86_64-pc-windows-gnu" => ["vitro_windows_host.exe", "vitro_windows_nif.dll"]
+  }
+
   @doc """
   Returns the list of supported precompiled native target triples.
   """
@@ -177,7 +185,376 @@ defmodule Vitro.Precompiled do
     |> IO.iodata_to_binary()
   end
 
+  @doc """
+  Returns the default `priv` directory path for `:vitro`.
+  """
+  @spec default_priv_dir() :: Path.t()
+  def default_priv_dir do
+    case :code.priv_dir(:vitro) do
+      {:error, :bad_name} -> Path.expand("../../priv", __DIR__)
+      dir -> List.to_string(dir)
+    end
+  end
+
+  @doc """
+  Returns the expected native artifact filenames for `triple`.
+  """
+  @spec required_artifacts(String.t()) :: [String.t()]
+  def required_artifacts(triple \\ target_triple()) when is_binary(triple) do
+    case Map.fetch(@triple_artifacts, triple) do
+      {:ok, artifacts} ->
+        artifacts
+
+      :error ->
+        raise ArgumentError, "unsupported target triple: #{inspect(triple)}"
+    end
+  end
+
+  @doc """
+  Checks local native artifacts in `priv_dir` without downloading anything.
+
+  ## Options
+
+    * `:priv_dir` - Target `priv` directory (defaults to `default_priv_dir/0`).
+    * `:triple` - Target triple (defaults to `target_triple/0`).
+  """
+  @spec artifact_status(keyword()) :: map()
+  def artifact_status(opts \\ []) when is_list(opts) do
+    priv_dir = Keyword.get_lazy(opts, :priv_dir, &default_priv_dir/0)
+    triple = Keyword.get_lazy(opts, :triple, &target_triple/0)
+    artifacts = required_artifacts(triple)
+
+    {present, missing} =
+      Enum.split_with(artifacts, fn name ->
+        File.regular?(Path.join(priv_dir, name))
+      end)
+
+    %{
+      triple: triple,
+      priv_dir: priv_dir,
+      artifacts: artifacts,
+      present: present,
+      missing: missing,
+      installed?: missing == []
+    }
+  end
+
+  @doc """
+  Returns `true` if all required native artifacts for the target triple exist in
+  `priv_dir`.
+  """
+  @spec installed?(keyword()) :: boolean()
+  def installed?(opts \\ []) when is_list(opts) do
+    artifact_status(opts).installed?
+  end
+
+  @doc """
+  Ensures Vitro's precompiled native artifacts are present in `priv_dir`.
+
+  If any expected artifact is missing (or `force: true` is passed), downloads
+  the release tarball using `:downloader` (defaulting to Erlang STDLIB
+  `:httpc` with `:inets` and `:ssl` started), verifies SHA-256 against
+  `:expected_sha256` when provided, and extracts the archive into `priv_dir`
+  via `:erl_tar.extract/2`.
+
+  ## Options
+
+    * `:priv_dir` - Destination directory (defaults to `default_priv_dir/0`).
+    * `:triple` - Target triple (defaults to `target_triple/0`).
+    * `:version` - Release version string (defaults to `:vitro` app version or `"0.1.0"`).
+    * `:url` - Explicit tarball URL override.
+    * `:base_url` - Release base URL passed to `download_url/3`.
+    * `:repo` - GitHub `"owner/repo"` passed to `download_url/3`.
+    * `:expected_sha256` - Optional SHA-256 hex digest to verify before extraction.
+    * `:force` - Re-download and extract even if artifacts already exist (`false`).
+    * `:downloader` - Custom downloader function `(url, dest_path) -> :ok | {:ok, path} | {:error, term()}`
+      or `(url) -> {:ok, binary()} | {:error, term()}`.
+  """
+  @spec ensure_installed(keyword()) :: {:ok, map()} | {:error, term()}
+  def ensure_installed(opts \\ []) when is_list(opts) do
+    priv_dir = Keyword.get_lazy(opts, :priv_dir, &default_priv_dir/0)
+    triple = Keyword.get_lazy(opts, :triple, &target_triple/0)
+    force? = Keyword.get(opts, :force, false)
+
+    with {:ok, artifacts} <- fetch_required_artifacts(triple) do
+      missing =
+        Enum.reject(artifacts, fn name ->
+          File.regular?(Path.join(priv_dir, name))
+        end)
+
+      if missing == [] and not force? do
+        {:ok,
+         %{
+           status: :already_installed,
+           triple: triple,
+           priv_dir: priv_dir,
+           artifacts: Enum.map(artifacts, &Path.join(priv_dir, &1))
+         }}
+      else
+        version = normalize_version(Keyword.get_lazy(opts, :version, &default_version/0))
+        url = Keyword.get_lazy(opts, :url, fn -> download_url(version, triple, opts) end)
+        expected_sha256 = Keyword.get(opts, :expected_sha256)
+        downloader = Keyword.get(opts, :downloader, &httpc_download/2)
+
+        download_and_extract(
+          url,
+          priv_dir,
+          triple,
+          version,
+          artifacts,
+          expected_sha256,
+          downloader
+        )
+      end
+    end
+  end
+
   # --- Private Helpers ---
+
+  defp fetch_required_artifacts(triple) do
+    case Map.fetch(@triple_artifacts, triple) do
+      {:ok, artifacts} -> {:ok, artifacts}
+      :error -> {:error, {:unsupported_triple, triple}}
+    end
+  end
+
+  defp default_version do
+    case Application.spec(:vitro, :vsn) do
+      vsn when is_list(vsn) ->
+        List.to_string(vsn)
+
+      _ ->
+        if Code.ensure_loaded?(Mix.Project) do
+          Mix.Project.config()[:version] || "0.1.0"
+        else
+          "0.1.0"
+        end
+    end
+  end
+
+  defp download_and_extract(
+         url,
+         priv_dir,
+         triple,
+         version,
+         artifacts,
+         expected_sha256,
+         downloader
+       ) do
+    staging_dir =
+      Path.join(System.tmp_dir!(), "vitro_precompiled_#{System.unique_integer([:positive])}")
+
+    tarball_path = Path.join(staging_dir, artifact_filename(version, triple))
+
+    try do
+      File.mkdir_p!(staging_dir)
+
+      with :ok <- run_downloader(downloader, url, tarball_path),
+           :ok <- maybe_verify_checksum(tarball_path, expected_sha256),
+           :ok <- extract_tarball(tarball_path, priv_dir, staging_dir) do
+        still_missing =
+          Enum.reject(artifacts, fn name ->
+            File.regular?(Path.join(priv_dir, name))
+          end)
+
+        if still_missing == [] do
+          {:ok,
+           %{
+             status: :installed,
+             triple: triple,
+             version: version,
+             url: url,
+             priv_dir: priv_dir,
+             artifacts: Enum.map(artifacts, &Path.join(priv_dir, &1))
+           }}
+        else
+          {:error, {:missing_artifacts, still_missing}}
+        end
+      end
+    after
+      File.rm_rf(staging_dir)
+    end
+  end
+
+  defp run_downloader(downloader, url, dest_path) when is_function(downloader, 2) do
+    case downloader.(url, dest_path) do
+      :ok -> ensure_downloaded_file(dest_path)
+      {:ok, ^dest_path} -> ensure_downloaded_file(dest_path)
+      {:ok, other_path} when is_binary(other_path) -> copy_to_dest(other_path, dest_path)
+      {:error, _reason} = error -> error
+      other -> {:error, {:invalid_downloader_return, other}}
+    end
+  end
+
+  defp run_downloader(downloader, url, dest_path) when is_function(downloader, 1) do
+    case downloader.(url) do
+      {:ok, body} when is_binary(body) -> File.write(dest_path, body)
+      {:error, _reason} = error -> error
+      other -> {:error, {:invalid_downloader_return, other}}
+    end
+  end
+
+  defp run_downloader(other, _url, _dest_path) do
+    {:error, {:invalid_downloader, other}}
+  end
+
+  defp ensure_downloaded_file(path) do
+    if File.regular?(path), do: :ok, else: {:error, {:download_missing_file, path}}
+  end
+
+  defp copy_to_dest(src, dest) do
+    case File.cp(src, dest) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp maybe_verify_checksum(_path, nil), do: :ok
+  defp maybe_verify_checksum(_path, ""), do: :ok
+
+  defp maybe_verify_checksum(path, expected_hex) when is_binary(expected_hex) do
+    verify_checksum(path, expected_hex)
+  end
+
+  defp extract_tarball(tarball_path, priv_dir, staging_dir) do
+    File.mkdir_p!(priv_dir)
+    tar_opts = tar_compression_opts(tarball_path)
+    tar_charlist = String.to_charlist(tarball_path)
+
+    with {:ok, entries} <- :erl_tar.table(tar_charlist, tar_opts),
+         :ok <- validate_tar_entries(entries) do
+      entry_paths = Enum.map(entries, &List.to_string/1)
+
+      if Enum.any?(entry_paths, &String.starts_with?(&1, "priv/")) do
+        extract_dir = Path.join(staging_dir, "extracted")
+        File.mkdir_p!(extract_dir)
+
+        with :ok <-
+               :erl_tar.extract(tar_charlist, [{:cwd, String.to_charlist(extract_dir)} | tar_opts]) do
+          copy_extracted_priv_files(extract_dir, priv_dir)
+        end
+      else
+        :erl_tar.extract(tar_charlist, [{:cwd, String.to_charlist(priv_dir)} | tar_opts])
+      end
+    end
+  end
+
+  defp tar_compression_opts(path) do
+    case File.open(path, [:read, :binary], fn io -> IO.binread(io, 2) end) do
+      {:ok, <<0x1F, 0x8B>>} -> [:compressed]
+      _ -> []
+    end
+  end
+
+  defp validate_tar_entries(entries) do
+    bad_entry =
+      Enum.find(entries, fn entry ->
+        path = List.to_string(entry)
+        String.starts_with?(path, "/") or ".." in Path.split(path)
+      end)
+
+    if bad_entry do
+      {:error, {:unsafe_tar_entry, List.to_string(bad_entry)}}
+    else
+      :ok
+    end
+  end
+
+  defp copy_extracted_priv_files(extract_dir, priv_dir) do
+    source_root =
+      if File.dir?(Path.join(extract_dir, "priv")) do
+        Path.join(extract_dir, "priv")
+      else
+        extract_dir
+      end
+
+    case File.ls(source_root) do
+      {:ok, names} ->
+        Enum.reduce_while(names, :ok, fn name, :ok ->
+          src = Path.join(source_root, name)
+          dest = Path.join(priv_dir, name)
+
+          if File.regular?(src) do
+            with :ok <- File.cp(src, dest),
+                 {:ok, %{mode: mode}} <- File.stat(src),
+                 :ok <- File.chmod(dest, mode) do
+              {:cont, :ok}
+            else
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+          else
+            {:cont, :ok}
+          end
+        end)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp httpc_download(url, dest_path) do
+    with :ok <- ensure_otp_app(:inets),
+         :ok <- ensure_otp_app(:ssl) do
+      headers = [{~c"user-agent", ~c"vitro-precompiled"}]
+
+      http_opts =
+        [
+          autoredirect: true,
+          timeout: 60_000,
+          connect_timeout: 15_000
+        ] ++ maybe_ssl_http_opts(url)
+
+      case apply(:httpc, :request, [
+             :get,
+             {String.to_charlist(url), headers},
+             http_opts,
+             [body_format: :binary]
+           ]) do
+        {:ok, {{_http_ver, status, _reason}, _resp_headers, body}}
+        when status in 200..299 and is_binary(body) ->
+          File.write(dest_path, body)
+
+        {:ok, {{_http_ver, status, _reason}, _resp_headers, _body}} ->
+          {:error, {:http_status, status, url}}
+
+        {:error, reason} ->
+          {:error, {:download_failed, reason}}
+      end
+    end
+  end
+
+  defp ensure_otp_app(app) do
+    if Code.ensure_loaded?(Mix) and function_exported?(Mix, :ensure_application!, 1) do
+      Mix.ensure_application!(app)
+    end
+
+    case Application.ensure_all_started(app) do
+      {:ok, _started} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp maybe_ssl_http_opts("https://" <> _rest) do
+    try do
+      cacerts = apply(:public_key, :cacerts_get, [])
+      match_fun = apply(:public_key, :pkix_verify_hostname_match_fun, [:https])
+
+      [
+        ssl: [
+          verify: :verify_peer,
+          cacerts: cacerts,
+          depth: 4,
+          customize_hostname_check: [match_fun: match_fun]
+        ]
+      ]
+    rescue
+      _ -> []
+    catch
+      _, _ -> []
+    end
+  end
+
+  defp maybe_ssl_http_opts(_url), do: []
 
   defp hash_stream(io_device, ctx) do
     case :file.read(io_device, @chunk_bytes) do

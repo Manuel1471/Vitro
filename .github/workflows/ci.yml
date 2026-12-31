@@ -92,13 +92,13 @@ jobs:
           otp-version: "28"
           elixir-version: "1.18"
 
-      - name: Set up MinGW-w64 toolchain
+      - name: Set up MinGW-w64 UCRT64 toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc
             make
 
       - name: Resolve ERTS include directory

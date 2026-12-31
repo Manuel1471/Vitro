@@ -26,6 +26,8 @@ defmodule Vitro.Driver.Linux do
           port: port() | nil,
           host_path: String.t(),
           launch_host: boolean(),
+          app_name: String.t() | nil,
+          app_icon: String.t() | nil,
           text_cache: GenServer.server() | nil,
           measurer: module(),
           subscribers: %{optional(pid()) => reference()}
@@ -34,6 +36,8 @@ defmodule Vitro.Driver.Linux do
   defstruct port: nil,
             host_path: nil,
             launch_host: true,
+            app_name: nil,
+            app_icon: nil,
             text_cache: nil,
             measurer: MonospaceMeasurer,
             subscribers: %{}
@@ -53,6 +57,8 @@ defmodule Vitro.Driver.Linux do
       (defaults to `Vitro.TextMetrics.MonospaceMeasurer`).
     * `:launch_host` - Whether to spawn `vitro_linux_host` on startup
       (defaults to `true`).
+    * `:app_name` - Optional application name forwarded as `--name` CLI arg.
+    * `:app_icon` - Optional icon spec/path forwarded as `--icon` CLI arg.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) when is_list(opts) do
@@ -67,11 +73,12 @@ defmodule Vitro.Driver.Linux do
 
   @impl Vitro.Driver
   @spec apply_batch(GenServer.server(), iodata()) :: :ok | {:error, term()}
-  def apply_batch(driver, batch_iodata) do
-    with {:ok, binary} <- to_binary(batch_iodata) do
-      GenServer.call(driver, {:apply_batch, binary})
-    end
+  def apply_batch(driver, batch_iodata)
+      when is_binary(batch_iodata) or is_list(batch_iodata) do
+    GenServer.call(driver, {:apply_batch, batch_iodata})
   end
+
+  def apply_batch(_driver, _invalid), do: {:error, :invalid_iodata}
 
   @impl Vitro.Driver
   @spec measure_text(GenServer.server(), [Vitro.TextMetrics.Query.t()]) ::
@@ -121,16 +128,21 @@ defmodule Vitro.Driver.Linux do
   def init(opts) do
     host_path = Keyword.get_lazy(opts, :host_path, &default_host_path/0)
     launch_host = Keyword.get(opts, :launch_host, true)
+    app_name = Keyword.get(opts, :app_name, nil)
+    app_icon = Keyword.get(opts, :app_icon, nil)
     text_cache = Keyword.get(opts, :text_cache, nil)
     measurer = Keyword.get(opts, :measurer, default_measurer())
+    cli_args = build_cli_args(app_name, app_icon)
 
-    case maybe_open_host(launch_host, host_path) do
+    case maybe_open_host(launch_host, host_path, cli_args) do
       {:ok, port} ->
         {:ok,
          %__MODULE__{
            port: port,
            host_path: host_path,
            launch_host: launch_host,
+           app_name: app_name,
+           app_icon: app_icon,
            text_cache: text_cache,
            measurer: measurer
          }}
@@ -141,17 +153,21 @@ defmodule Vitro.Driver.Linux do
   end
 
   @impl GenServer
-  def handle_call({:apply_batch, _binary}, _from, %{port: nil} = state) do
+  def handle_call({:apply_batch, _batch_iodata}, _from, %{port: nil} = state) do
     {:reply, {:error, :host_not_running}, state}
   end
 
-  def handle_call({:apply_batch, binary}, _from, %{port: port} = state) do
+  def handle_call({:apply_batch, batch_iodata}, _from, %{port: port} = state) do
     try do
-      true = Port.command(port, binary)
+      true = Port.command(port, batch_iodata)
       {:reply, :ok, state}
     rescue
       ArgumentError ->
-        {:reply, {:error, :host_not_running}, %{state | port: nil}}
+        if Port.info(port) == nil do
+          {:reply, {:error, :host_not_running}, %{state | port: nil}}
+        else
+          {:reply, {:error, :invalid_iodata}, state}
+        end
     end
   end
 
@@ -246,16 +262,14 @@ defmodule Vitro.Driver.Linux do
     MonospaceMeasurer
   end
 
-  defp maybe_open_host(false, _host_path), do: {:ok, nil}
+  defp maybe_open_host(false, _host_path, _cli_args), do: {:ok, nil}
 
-  defp maybe_open_host(true, host_path) do
+  defp maybe_open_host(true, host_path, cli_args) do
     if File.regular?(host_path) do
-      port =
-        Port.open({:spawn_executable, host_path}, [
-          :binary,
-          {:packet, 4},
-          :exit_status
-        ])
+      base_opts = [:binary, {:packet, 4}, :exit_status]
+      port_opts = if cli_args == [], do: base_opts, else: base_opts ++ [args: cli_args]
+
+      port = Port.open({:spawn_executable, host_path}, port_opts)
 
       {:ok, port}
     else
@@ -263,13 +277,15 @@ defmodule Vitro.Driver.Linux do
     end
   end
 
-  defp to_binary(binary) when is_binary(binary), do: {:ok, binary}
-
-  defp to_binary(iodata) when is_list(iodata) do
-    {:ok, IO.iodata_to_binary(iodata)}
-  rescue
-    ArgumentError -> {:error, :invalid_iodata}
+  defp build_cli_args(app_name, app_icon) do
+    []
+    |> maybe_append_cli_arg("--name", app_name)
+    |> maybe_append_cli_arg("--icon", app_icon)
   end
 
-  defp to_binary(_other), do: {:error, :invalid_iodata}
+  defp maybe_append_cli_arg(args, flag, value) when is_binary(value) and value != "" do
+    args ++ [flag, value]
+  end
+
+  defp maybe_append_cli_arg(args, _flag, _value), do: args
 end

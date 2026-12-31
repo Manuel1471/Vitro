@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Vitro.Run do
 
   ## Usage
 
-      mix vitro.run AppModule [--hot-reload] [--width 800] [--height 600]
+      mix vitro.run AppModule [--hot-reload] [--width 800] [--height 600] [--name "My App"] [--icon IconSpec]
 
   You can also pass a `.exs` script path (such as `examples/counter_app.exs`)
   defining a `Vitro.App` module.
@@ -25,7 +25,13 @@ defmodule Mix.Tasks.Vitro.Run do
   def run(args) do
     {opts, positional, invalid} =
       OptionParser.parse(args,
-        strict: [hot_reload: :boolean, width: :integer, height: :integer]
+        strict: [
+          hot_reload: :boolean,
+          width: :integer,
+          height: :integer,
+          name: :string,
+          icon: :string
+        ]
       )
 
     if invalid != [] do
@@ -39,7 +45,7 @@ defmodule Mix.Tasks.Vitro.Run do
 
         _ ->
           Mix.raise(
-            "Expected a Vitro.App module or .exs path.\nUsage: mix vitro.run AppModule [--hot-reload] [--width 800] [--height 600]"
+            "Expected a Vitro.App module or .exs path.\nUsage: mix vitro.run AppModule [--hot-reload] [--width 800] [--height 600] [--name \"My App\"] [--icon IconSpec]"
           )
       end
 
@@ -51,13 +57,22 @@ defmodule Mix.Tasks.Vitro.Run do
     width = Keyword.get(opts, :width, 800) * 1.0
     height = Keyword.get(opts, :height, 600) * 1.0
     hot_reload? = Keyword.get(opts, :hot_reload, false)
+    app_name = opts[:name]
+    app_icon = opts[:icon]
 
     {:ok, text_cache} = Cache.start_link(measurer: NIF)
-    {:ok, driver} = MacOS.start_link(text_cache: text_cache)
+
+    {:ok, driver} =
+      MacOS.start_link(
+        text_cache: text_cache,
+        app_name: app_name,
+        app_icon: app_icon
+      )
 
     {:ok, runtime} =
       Runtime.start_link(
         app: app_module,
+        app_opts: [app_name: app_name, app_icon: app_icon],
         driver_mod: MacOS,
         driver: driver,
         text_cache: text_cache,

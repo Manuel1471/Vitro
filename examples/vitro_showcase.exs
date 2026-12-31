@@ -336,9 +336,23 @@ defmodule VitroShowcaseApp do
 
     selected_date = ~D[2026-12-30]
 
+    app_name =
+      case Keyword.get(opts, :app_name) do
+        name when is_binary(name) and name != "" -> name
+        _ -> "Vitro Showcase"
+      end
+
+    app_icon =
+      case Keyword.get(opts, :app_icon) do
+        icon when is_binary(icon) and icon != "" -> icon
+        _ -> "default"
+      end
+
     %{
       viewport: viewport,
       active_tab: active_tab,
+      app_name: app_name,
+      app_icon: app_icon,
       theme_mode: :dark,
       accent_color: hd(@accent_presets),
       devtools_open: devtools_open,
@@ -416,10 +430,15 @@ defmodule VitroShowcaseApp do
         [render_desktop_shell(state, theme, accent_soft) | devtools_nodes]
       end
 
+    display_name = display_app_name(state.app_name)
+    effective_icon = effective_app_icon(state.app_icon)
+
     window(
       [
         key: :showcase_window,
-        title: "Vitro Showcase — Pure Elixir Native UI",
+        title: "#{display_name} — Pure Elixir Native UI",
+        app_name: display_name,
+        app_icon: effective_icon,
         min_width: 320.0,
         min_height: 480.0,
         direction: :column,
@@ -503,7 +522,7 @@ defmodule VitroShowcaseApp do
             ]
           ),
           column([key: :brand_titles, gap: 2.0, flex_grow: 1.0, flex_shrink: 0.0], [
-            text("Vitro Showcase",
+            text(display_app_name(state.app_name),
               key: :brand_title,
               font_size: 15.0,
               font_weight: :bold,
@@ -743,7 +762,7 @@ defmodule VitroShowcaseApp do
                 ]
               ),
               column([key: :mobile_titles, gap: 1.0, flex_shrink: 0.0], [
-                text("Vitro Showcase",
+                text(display_app_name(state.app_name),
                   key: :mobile_title,
                   font_size: 17.0,
                   font_weight: :bold,
@@ -1201,8 +1220,25 @@ defmodule VitroShowcaseApp do
 
   defp render_tab_body(%{active_tab: :form} = state, theme, _accent_soft, mobile?) do
     form_card = render_form_card(state, theme, mobile?)
+    identity_card = render_identity_card(state, theme, mobile?)
     pickers_row = render_pickers_section(state, theme, mobile?)
     rich_card = render_rich_text_card(state, theme)
+
+    children =
+      if mobile? do
+        [form_card, identity_card, pickers_row, rich_card]
+      else
+        bottom_row =
+          row(
+            [key: :form_bottom_row, gap: 12.0, align: :stretch, flex_shrink: 0.0],
+            [
+              box([key: :form_identity_slot, flex_grow: 2.0, direction: :column], [identity_card]),
+              box([key: :form_rich_slot, flex_grow: 1.0, direction: :column], [rich_card])
+            ]
+          )
+
+        [form_card, pickers_row, bottom_row]
+      end
 
     column(
       [
@@ -1211,11 +1247,7 @@ defmodule VitroShowcaseApp do
         flex_shrink: if(mobile?, do: 0.0, else: 1.0),
         gap: 12.0
       ],
-      [
-        form_card,
-        pickers_row,
-        rich_card
-      ]
+      children
     )
   end
 
@@ -2091,9 +2123,191 @@ defmodule VitroShowcaseApp do
     end
   end
 
+  defp render_identity_card(state, theme, mobile?) do
+    input_h = if(mobile?, do: 34.0, else: 30.0)
+
+    icon_presets = [
+      {"Crystal V", "default"},
+      {"Bolt", "sf:bolt.fill:#38BDF8"},
+      {"Flame", "sf:flame.fill:#F97316"},
+      {"CPU", "sf:cpu:#A855F7"}
+    ]
+
+    icon_badge_label =
+      cond do
+        effective_app_icon(state.app_icon) == "default" -> "Crystal V"
+        String.starts_with?(state.app_icon, "sf:") -> "SF Symbol"
+        true -> "Custom File"
+      end
+
+    name_field =
+      column(
+        [
+          key: :identity_name_field,
+          gap: 3.0,
+          flex_grow: if(mobile?, do: 0.0, else: 1.0),
+          flex_shrink: 1.0
+        ],
+        [
+          text("App & Menu Name",
+            key: :identity_name_lbl,
+            font_size: 11.0,
+            font_weight: :semibold,
+            flex_shrink: 0.0,
+            color: Theme.color(theme, :text_muted)
+          ),
+          text_input(
+            key: :app_name_input,
+            value: state.app_name,
+            placeholder: "Vitro Showcase",
+            width: {:percent, 100.0},
+            height: input_h,
+            padding: {0.0, 10.0},
+            font_size: 12.0,
+            color: Theme.color(theme, :text),
+            placeholder_color: Theme.color(theme, :text_muted),
+            background_color: Theme.color(theme, :background),
+            border_color: Theme.color(theme, :border),
+            border_width: 1.0,
+            border_radius: 8.0,
+            focus_ring_color: Theme.color(theme, :focus_ring),
+            on_change: :app_name_changed
+          )
+        ]
+      )
+
+    icon_field =
+      column(
+        [
+          key: :identity_icon_field,
+          gap: 3.0,
+          flex_grow: if(mobile?, do: 0.0, else: 1.0),
+          flex_shrink: 1.0
+        ],
+        [
+          text("Dock Icon (.png/.icns or sf:)",
+            key: :identity_icon_lbl,
+            font_size: 11.0,
+            font_weight: :semibold,
+            flex_shrink: 0.0,
+            color: Theme.color(theme, :text_muted)
+          ),
+          text_input(
+            key: :app_icon_input,
+            value: state.app_icon,
+            placeholder: "/path/to/icon.png or sf:bolt.fill:#38BDF8",
+            width: {:percent, 100.0},
+            height: input_h,
+            padding: {0.0, 10.0},
+            font_size: 12.0,
+            color: Theme.color(theme, :text),
+            placeholder_color: Theme.color(theme, :text_muted),
+            background_color: Theme.color(theme, :background),
+            border_color: Theme.color(theme, :border),
+            border_width: 1.0,
+            border_radius: 8.0,
+            focus_ring_color: Theme.color(theme, :focus_ring),
+            on_change: :app_icon_changed
+          )
+        ]
+      )
+
+    inputs_section =
+      if mobile? do
+        column([key: :identity_inputs_mobile, gap: 8.0, flex_shrink: 0.0], [
+          name_field,
+          icon_field
+        ])
+      else
+        row([key: :identity_inputs_desktop, gap: 10.0, align: :start, flex_shrink: 0.0], [
+          name_field,
+          icon_field
+        ])
+      end
+
+    preset_buttons =
+      icon_presets
+      |> Enum.with_index()
+      |> Enum.map(fn {{label, spec}, idx} ->
+        selected? = effective_app_icon(state.app_icon) == spec
+
+        Widgets.button(label,
+          key: {:app_icon_preset, idx},
+          variant: if(selected?, do: :primary, else: :secondary),
+          padding: if(mobile?, do: {6.0, 10.0}, else: {5.0, 10.0}),
+          flex_grow: if(mobile?, do: 1.0, else: 0.0),
+          flex_shrink: 0.0,
+          animate_ms: 120,
+          on_click: {:set_app_icon, spec},
+          theme: theme
+        )
+      end)
+
+    presets_section =
+      if mobile? do
+        [row_a, row_b] = Enum.chunk_every(preset_buttons, 2)
+
+        column([key: :identity_presets_mobile, gap: 6.0, flex_shrink: 0.0], [
+          row([key: :identity_presets_r1, gap: 6.0, flex_shrink: 0.0], row_a),
+          row([key: :identity_presets_r2, gap: 6.0, flex_shrink: 0.0], row_b)
+        ])
+      else
+        row(
+          [key: :identity_presets_desktop, gap: 6.0, align: :center, flex_shrink: 0.0],
+          preset_buttons
+        )
+      end
+
+    Widgets.card(
+      [
+        key: :app_identity_card,
+        padding: if(mobile?, do: 12.0, else: 10.0),
+        gap: if(mobile?, do: 8.0, else: 6.0),
+        flex_grow: if(mobile?, do: 0.0, else: 1.0),
+        flex_shrink: 0.0,
+        theme: theme
+      ],
+      [
+        row(
+          [
+            key: :identity_hdr,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            text("App Identity & Dock Icon",
+              key: :identity_title,
+              font_size: 13.0,
+              font_weight: :semibold,
+              flex_shrink: 0.0,
+              color: Theme.color(theme, :text)
+            ),
+            Widgets.badge(icon_badge_label,
+              key: :identity_icon_badge,
+              variant: :primary,
+              flex_shrink: 0.0,
+              theme: theme
+            )
+          ]
+        ),
+        inputs_section,
+        presets_section
+      ]
+    )
+  end
+
   defp render_rich_text_card(state, theme) do
     Widgets.card(
-      [key: :rich_text_card, padding: 12.0, gap: 6.0, flex_shrink: 0.0, theme: theme],
+      [
+        key: :rich_text_card,
+        padding: 12.0,
+        gap: 6.0,
+        flex_grow: 1.0,
+        flex_shrink: 0.0,
+        theme: theme
+      ],
       [
         row(
           [key: :rich_hdr, align: :center, justify: :space_between, gap: 8.0, flex_shrink: 0.0],
@@ -2290,6 +2504,18 @@ defmodule VitroShowcaseApp do
 
   def handle_event(:rich_link_clicked, _event, state) do
     %{state | rich_link_clicks: state.rich_link_clicks + 1}
+  end
+
+  def handle_event(:app_name_changed, %{data: %{text: text}}, state) do
+    %{state | app_name: text}
+  end
+
+  def handle_event(:app_icon_changed, %{data: %{text: text}}, state) do
+    %{state | app_icon: text}
+  end
+
+  def handle_event({:set_app_icon, spec}, _event, state) when is_binary(spec) do
+    %{state | app_icon: spec}
   end
 
   def handle_event(:scratchpad_changed, %{data: %{text: text}}, state) do
@@ -2975,7 +3201,7 @@ defmodule VitroShowcaseApp do
   defp normalize_viewport(_), do: {1120.0, 720.0}
 
   defp mobile_content_height(:live), do: 780.0
-  defp mobile_content_height(:form), do: 960.0
+  defp mobile_content_height(:form), do: 1200.0
   defp mobile_content_height(:otp), do: 580.0
   defp mobile_content_height(:stress), do: 720.0
   defp mobile_content_height(_), do: 580.0
@@ -2997,6 +3223,19 @@ defmodule VitroShowcaseApp do
   defp fmt_ms_value(ms) when is_number(ms) do
     :erlang.float_to_binary(ms * 1.0, decimals: 1) <> " ms"
   end
+
+  defp display_app_name(name) when is_binary(name) do
+    if String.trim(name) == "", do: "Vitro Showcase", else: name
+  end
+
+  defp display_app_name(_), do: "Vitro Showcase"
+
+  defp effective_app_icon(icon) when is_binary(icon) do
+    trimmed = String.trim(icon)
+    if trimmed == "", do: "default", else: trimmed
+  end
+
+  defp effective_app_icon(_), do: "default"
 
   defp format_kb(bytes) when is_integer(bytes) do
     :erlang.float_to_binary(bytes / 1_024.0, decimals: 1)

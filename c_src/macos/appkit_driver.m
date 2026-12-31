@@ -170,24 +170,49 @@ static NSFont *vitro_make_ns_font(
     NSFontWeight weight,
     BOOL tabularNums
 ) {
-    CGFloat sz = (size > 0.0 && isfinite(size)) ? size : 14.0;
-    if (tabularNums) {
-        return [NSFont monospacedDigitSystemFontOfSize:sz weight:weight];
+    static NSMutableDictionary<NSString *, NSFont *> *fontCache = nil;
+    if (fontCache == nil) {
+        fontCache = [[NSMutableDictionary alloc] initWithCapacity:64];
     }
-    if (family != nil && family.length > 0 && ![family isEqualToString:@"system"]) {
+
+    CGFloat sz = (size > 0.0 && isfinite(size)) ? size : 14.0;
+    NSString *normFamily = (family != nil && family.length > 0) ? family : @"system";
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%.4f|%.4f|%d",
+                          normFamily, (double)sz, (double)weight, tabularNums ? 1 : 0];
+    NSFont *cached = fontCache[cacheKey];
+    if (cached != nil) {
+        return cached;
+    }
+
+    NSFont *result = nil;
+    if (tabularNums) {
+        result = [NSFont monospacedDigitSystemFontOfSize:sz weight:weight];
+    } else if (family != nil && family.length > 0 && ![family isEqualToString:@"system"]) {
         NSFont *named = [NSFont fontWithName:family size:sz];
         if (named != nil) {
             if (weight >= NSFontWeightSemibold) {
                 NSFont *bold = [[NSFontManager sharedFontManager] convertFont:named
                                                                  toHaveTrait:NSBoldFontMask];
                 if (bold != nil) {
-                    return bold;
+                    result = bold;
                 }
             }
-            return named;
+            if (result == nil) {
+                result = named;
+            }
         }
     }
-    return [NSFont systemFontOfSize:sz weight:weight];
+    if (result == nil) {
+        result = [NSFont systemFontOfSize:sz weight:weight];
+    }
+
+    if (result != nil) {
+        if (fontCache.count >= 256) {
+            [fontCache removeAllObjects];
+        }
+        fontCache[cacheKey] = result;
+    }
+    return result;
 }
 
 static BOOL vitro_parse_hex_rgba(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
@@ -1990,6 +2015,10 @@ static float vitro_read_f32_be(const uint8_t *p) {
                 }
             } else if (vitro_key_equals(p, "background_gradient")) {
                 [self applyCommonLayerProp:p toView:entry.view];
+            } else if (vitro_key_equals(p, "app_name")) {
+                vitro_apply_app_name(vitro_string_from_val(&p->value));
+            } else if (vitro_key_equals(p, "app_icon")) {
+                vitro_apply_app_icon(vitro_string_from_val(&p->value));
             }
             continue;
         }
@@ -2499,10 +2528,283 @@ static int vitro_driver_op_cb(const vitro_op_t *op, void *userdata) {
 }
 
 - (int)applyBatchBytes:(const uint8_t *)buf length:(size_t)len {
-    return vitro_protocol_decode_batch(buf, len, vitro_driver_op_cb, (__bridge void *)self);
+    @autoreleasepool {
+        Class txnCls = vitro_qc_class(@"CATransaction");
+        [txnCls begin];
+        [txnCls setDisableActions:YES];
+        int rc = vitro_protocol_decode_batch(buf, len, vitro_driver_op_cb, (__bridge void *)self);
+        [txnCls commit];
+        return rc;
+    }
 }
 
 @end
+
+static void vitro_draw_squircle_dock_bg(void) {
+    NSRect squircleRect = NSMakeRect(36.0, 36.0, 440.0, 440.0);
+    NSBezierPath *squircle = [NSBezierPath bezierPathWithRoundedRect:squircleRect
+                                                             xRadius:104.0
+                                                             yRadius:104.0];
+
+    /* Subtle outer drop shadow behind the rounded squircle */
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *outerShadow = [[NSShadow alloc] init];
+    outerShadow.shadowColor = [NSColor colorWithSRGBRed:0.0
+                                                  green:0.0
+                                                   blue:0.0
+                                                  alpha:0.45];
+    outerShadow.shadowOffset = NSMakeSize(0.0, -10.0);
+    outerShadow.shadowBlurRadius = 18.0;
+    [outerShadow set];
+    [[NSColor colorWithSRGBRed:11.0 / 255.0
+                         green:17.0 / 255.0
+                          blue:32.0 / 255.0
+                         alpha:1.0] setFill];
+    [squircle fill];
+    [NSGraphicsContext restoreGraphicsState];
+
+    /* Rich vertical/diagonal gradient background: #1E1B4B -> #0B1120 */
+    NSColor *bgTop = [NSColor colorWithSRGBRed:30.0 / 255.0
+                                         green:27.0 / 255.0
+                                          blue:75.0 / 255.0
+                                         alpha:1.0];
+    NSColor *bgBottom = [NSColor colorWithSRGBRed:11.0 / 255.0
+                                            green:17.0 / 255.0
+                                             blue:32.0 / 255.0
+                                            alpha:1.0];
+    NSGradient *bgGradient = [[NSGradient alloc] initWithStartingColor:bgTop
+                                                           endingColor:bgBottom];
+    [bgGradient drawInBezierPath:squircle angle:-75.0];
+
+    /* Subtle translucent glass top-edge inner highlight stroke */
+    [NSGraphicsContext saveGraphicsState];
+    [squircle addClip];
+    NSBezierPath *innerHighlight =
+        [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(squircleRect, 0.0, -1.5)
+                                        xRadius:104.0
+                                        yRadius:104.0];
+    innerHighlight.lineWidth = 3.0;
+    [[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.14] setStroke];
+    [innerHighlight stroke];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+NSImage *vitro_create_default_app_icon(void) {
+    return [NSImage imageWithSize:NSMakeSize(512.0, 512.0)
+                          flipped:NO
+                   drawingHandler:^BOOL(NSRect dstRect) {
+        (void)dstRect;
+        vitro_draw_squircle_dock_bg();
+
+        /* Stylized geometric crystal "V" emblem optically centered in the squircle */
+        NSPoint topLeftOuter = NSMakePoint(126.0, 384.0);
+        NSPoint topLeftInner = NSMakePoint(196.0, 384.0);
+        NSPoint centerNotch = NSMakePoint(256.0, 224.0);
+        NSPoint topRightInner = NSMakePoint(316.0, 384.0);
+        NSPoint topRightOuter = NSMakePoint(386.0, 384.0);
+        NSPoint bottomApex = NSMakePoint(256.0, 136.0);
+
+        NSBezierPath *vSilhouette = [NSBezierPath bezierPath];
+        [vSilhouette moveToPoint:topLeftOuter];
+        [vSilhouette lineToPoint:topLeftInner];
+        [vSilhouette lineToPoint:centerNotch];
+        [vSilhouette lineToPoint:topRightInner];
+        [vSilhouette lineToPoint:topRightOuter];
+        [vSilhouette lineToPoint:bottomApex];
+        [vSilhouette closePath];
+
+        NSColor *skyBlue = [NSColor colorWithSRGBRed:56.0 / 255.0
+                                               green:189.0 / 255.0
+                                                blue:248.0 / 255.0
+                                               alpha:1.0];
+        NSColor *indigo = [NSColor colorWithSRGBRed:99.0 / 255.0
+                                              green:102.0 / 255.0
+                                               blue:241.0 / 255.0
+                                              alpha:1.0];
+        NSGradient *vGradient = [[NSGradient alloc] initWithStartingColor:skyBlue
+                                                              endingColor:indigo];
+
+        /* Soft luminous glow behind the crystal "V" + base fill to avoid facet seams */
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *vGlow = [[NSShadow alloc] init];
+        vGlow.shadowColor = [NSColor colorWithSRGBRed:56.0 / 255.0
+                                                green:189.0 / 255.0
+                                                 blue:248.0 / 255.0
+                                                alpha:0.28];
+        vGlow.shadowOffset = NSMakeSize(0.0, -4.0);
+        vGlow.shadowBlurRadius = 18.0;
+        [vGlow set];
+        [skyBlue setFill];
+        [vSilhouette fill];
+        [NSGraphicsContext restoreGraphicsState];
+
+        [vGradient drawInBezierPath:vSilhouette angle:-90.0];
+
+        /* Left crystal facet */
+        NSBezierPath *leftFacet = [NSBezierPath bezierPath];
+        [leftFacet moveToPoint:topLeftOuter];
+        [leftFacet lineToPoint:topLeftInner];
+        [leftFacet lineToPoint:centerNotch];
+        [leftFacet lineToPoint:bottomApex];
+        [leftFacet closePath];
+        [vGradient drawInBezierPath:leftFacet angle:-65.0];
+
+        /* Right crystal facet with subtle depth shading along the central ridge */
+        NSBezierPath *rightFacet = [NSBezierPath bezierPath];
+        [rightFacet moveToPoint:bottomApex];
+        [rightFacet lineToPoint:centerNotch];
+        [rightFacet lineToPoint:topRightInner];
+        [rightFacet lineToPoint:topRightOuter];
+        [rightFacet closePath];
+        [vGradient drawInBezierPath:rightFacet angle:-115.0];
+        [[NSColor colorWithSRGBRed:11.0 / 255.0
+                             green:17.0 / 255.0
+                              blue:32.0 / 255.0
+                             alpha:0.15] setFill];
+        [rightFacet fill];
+
+        /* Crisp facet highlight strokes */
+        vSilhouette.lineWidth = 2.0;
+        vSilhouette.lineJoinStyle = NSLineJoinStyleRound;
+        [[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.24] setStroke];
+        [vSilhouette stroke];
+
+        NSBezierPath *centerSpine = [NSBezierPath bezierPath];
+        [centerSpine moveToPoint:centerNotch];
+        [centerSpine lineToPoint:bottomApex];
+        centerSpine.lineWidth = 2.0;
+        centerSpine.lineCapStyle = NSLineCapStyleRound;
+        [[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.36] setStroke];
+        [centerSpine stroke];
+
+        return YES;
+    }];
+}
+
+NSImage *vitro_create_app_icon_from_spec(NSString * _Nullable spec) {
+    if (spec == nil || spec.length == 0 || [spec isEqualToString:@"default"]) {
+        return vitro_create_default_app_icon();
+    }
+
+    if ([spec hasPrefix:@"sf:"]) {
+        NSString *rest = [spec substringFromIndex:3];
+        if (rest.length > 0) {
+            NSString *symbolName = rest;
+            NSColor *accentColor = [NSColor colorWithSRGBRed:56.0 / 255.0
+                                                       green:189.0 / 255.0
+                                                        blue:248.0 / 255.0
+                                                       alpha:1.0];
+            NSRange colon = [rest rangeOfString:@":"];
+            if (colon.location != NSNotFound) {
+                symbolName = [rest substringToIndex:colon.location];
+                NSString *colorStr = [rest substringFromIndex:colon.location + 1];
+                CGFloat r = 0.0, g = 0.0, b = 0.0, a = 1.0;
+                if (vitro_parse_hex_rgba(colorStr, &r, &g, &b, &a)) {
+                    accentColor = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+                }
+            }
+
+            if (symbolName.length > 0) {
+                if (@available(macOS 11.0, *)) {
+                    NSImage *symbolImg = [NSImage imageWithSystemSymbolName:symbolName
+                                                   accessibilityDescription:symbolName];
+                    if (symbolImg != nil) {
+                        NSImageSymbolConfiguration *cfg =
+                            [NSImageSymbolConfiguration configurationWithPointSize:200.0
+                                                                            weight:NSFontWeightMedium];
+                        NSImage *configured = [symbolImg imageWithSymbolConfiguration:cfg] ?: symbolImg;
+                        return [NSImage imageWithSize:NSMakeSize(512.0, 512.0)
+                                              flipped:NO
+                                       drawingHandler:^BOOL(NSRect dstRect) {
+                            (void)dstRect;
+                            vitro_draw_squircle_dock_bg();
+
+                            NSSize symSize = configured.size;
+                            CGFloat targetBox = 230.0;
+                            CGFloat scale = 1.0;
+                            if (symSize.width > 0.0 && symSize.height > 0.0) {
+                                scale = MIN(targetBox / symSize.width, targetBox / symSize.height);
+                            }
+                            CGFloat drawW = (symSize.width > 0.0) ? (symSize.width * scale) : targetBox;
+                            CGFloat drawH = (symSize.height > 0.0) ? (symSize.height * scale) : targetBox;
+                            NSRect symRect = NSMakeRect(
+                                256.0 - drawW * 0.5,
+                                256.0 - drawH * 0.5,
+                                drawW,
+                                drawH
+                            );
+
+                            NSImage *tinted = [NSImage imageWithSize:symRect.size
+                                                             flipped:NO
+                                                      drawingHandler:^BOOL(NSRect rect) {
+                                [configured drawInRect:rect
+                                              fromRect:NSZeroRect
+                                             operation:NSCompositingOperationSourceOver
+                                              fraction:1.0];
+                                [accentColor setFill];
+                                NSRectFillUsingOperation(rect, NSCompositingOperationSourceIn);
+                                return YES;
+                            }];
+
+                            [NSGraphicsContext saveGraphicsState];
+                            NSShadow *glow = [[NSShadow alloc] init];
+                            glow.shadowColor = [accentColor colorWithAlphaComponent:0.38];
+                            glow.shadowOffset = NSMakeSize(0.0, -4.0);
+                            glow.shadowBlurRadius = 18.0;
+                            [glow set];
+                            [tinted drawInRect:symRect
+                                      fromRect:NSZeroRect
+                                     operation:NSCompositingOperationSourceOver
+                                      fraction:1.0];
+                            [NSGraphicsContext restoreGraphicsState];
+
+                            return YES;
+                        }];
+                    }
+                }
+            }
+        }
+        return vitro_create_default_app_icon();
+    }
+
+    NSImage *fileImg = [[NSImage alloc] initWithContentsOfFile:spec];
+    if (fileImg != nil && fileImg.isValid && fileImg.size.width > 0.0 && fileImg.size.height > 0.0) {
+        return fileImg;
+    }
+
+    return vitro_create_default_app_icon();
+}
+
+void vitro_apply_app_name(NSString * _Nullable name) {
+    NSString *resolved = (name != nil && name.length > 0)
+        ? name
+        : [[NSProcessInfo processInfo] processName];
+    if (resolved == nil || resolved.length == 0) {
+        resolved = @"Vitro";
+    }
+    NSMenu *mainMenu = [NSApp mainMenu];
+    if (mainMenu == nil || mainMenu.numberOfItems == 0) {
+        return;
+    }
+    NSMenuItem *appMenuItem = [mainMenu itemAtIndex:0];
+    appMenuItem.title = resolved;
+    NSMenu *appMenu = appMenuItem.submenu;
+    if (appMenu != nil) {
+        appMenu.title = resolved;
+        for (NSMenuItem *item in appMenu.itemArray) {
+            if (item.action == @selector(terminate:)) {
+                item.title = [NSString stringWithFormat:@"Quit %@", resolved];
+            }
+        }
+    }
+}
+
+void vitro_apply_app_icon(NSString * _Nullable spec) {
+    NSImage *icon = vitro_create_app_icon_from_spec(spec);
+    if (icon != nil) {
+        [NSApp setApplicationIconImage:icon];
+    }
+}
 
 int vitro_appkit_apply_batch(VitroAppKitDriver *driver, const uint8_t *buf, size_t len) {
     if (driver == nil) {

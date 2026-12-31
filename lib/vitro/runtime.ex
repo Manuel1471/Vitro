@@ -27,6 +27,7 @@ defmodule Vitro.Runtime do
   alias Vitro.Reconciler
   alias Vitro.Runtime.ComponentServer
   alias Vitro.Telemetry
+  alias Vitro.TextMetrics.Cache
 
   defstruct [
     :app,
@@ -35,6 +36,7 @@ defmodule Vitro.Runtime do
     :driver,
     :viewport,
     :text_cache,
+    :text_cache_handle,
     :frame_interval_ms,
     :component_sup,
     :reconciler,
@@ -173,6 +175,7 @@ defmodule Vitro.Runtime do
     driver = Keyword.fetch!(opts, :driver)
     {vw, vh} = Keyword.get(opts, :viewport, {800.0, 600.0})
     text_cache = Keyword.get(opts, :text_cache, nil)
+    text_cache_handle = if text_cache != nil, do: Cache.handle(text_cache), else: nil
     frame_interval_ms = Keyword.get(opts, :frame_interval_ms, 0)
 
     {:ok, component_sup} =
@@ -192,6 +195,7 @@ defmodule Vitro.Runtime do
       driver: driver,
       viewport: {vw * 1.0, vh * 1.0},
       text_cache: text_cache,
+      text_cache_handle: text_cache_handle,
       frame_interval_ms: frame_interval_ms,
       component_sup: component_sup,
       reconciler: Reconciler.new(),
@@ -599,7 +603,13 @@ defmodule Vitro.Runtime do
     {reconciler, ops, dirty_layout_ids, _event_map} =
       Reconciler.reconcile(state.reconciler, resolved_tree)
 
-    node_owners = build_node_owners(reconciler.nodes, reconciler.root_id, shape_tree)
+    node_owners =
+      if map_size(state.components) == 0 do
+        %{}
+      else
+        build_node_owners(reconciler.nodes, reconciler.root_id, shape_tree)
+      end
+
     t2 = if instrument?, do: System.monotonic_time(:microsecond), else: 0
 
     dirty_ids =
@@ -611,19 +621,18 @@ defmodule Vitro.Runtime do
 
     layout_opts =
       [viewport: state.viewport, dirty_ids: dirty_ids]
-      |> maybe_put_text_cache(state.text_cache)
+      |> maybe_put_text_cache(state.text_cache_handle)
 
     {layout, changed_frames} =
       Layout.compute(state.layout, reconciler.nodes, reconciler.root_id, layout_opts)
 
     frame_ops = Layout.to_frame_ops(changed_frames)
-    all_ops = ops ++ frame_ops
     t3 = if instrument?, do: System.monotonic_time(:microsecond), else: 0
 
     {reconciler, encode_us, driver_us, t_end} =
-      if all_ops != [] do
+      if ops != [] or frame_ops != [] do
         {batch_id, next_reconciler} = Reconciler.next_batch_id(reconciler)
-        batch_ops = all_ops ++ [{:commit_batch, batch_id}]
+        batch_ops = assemble_batch_ops(ops, frame_ops, {:commit_batch, batch_id})
         t4 = if instrument?, do: System.monotonic_time(:microsecond), else: 0
         {:ok, iodata} = Protocol.encode_batch(batch_ops)
         t5 = if instrument?, do: System.monotonic_time(:microsecond), else: 0
@@ -668,6 +677,10 @@ defmodule Vitro.Runtime do
 
   defp maybe_put_text_cache(opts, nil), do: opts
   defp maybe_put_text_cache(opts, cache), do: Keyword.put(opts, :text_cache, cache)
+
+  defp assemble_batch_ops([], frame_ops, commit_op), do: frame_ops ++ [commit_op]
+  defp assemble_batch_ops(ops, [], commit_op), do: ops ++ [commit_op]
+  defp assemble_batch_ops(ops, frame_ops, commit_op), do: ops ++ frame_ops ++ [commit_op]
 
   ## Component Resolution & Lifecycle
 

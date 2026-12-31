@@ -121,13 +121,13 @@ jobs:
           otp-version: "28"
           elixir-version: "1.18"
 
-      - name: Set up MinGW-w64 toolchain
+      - name: Set up MinGW-w64 UCRT64 toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc
             make
 
       - name: Resolve ERTS include directory & artifact name
@@ -147,7 +147,7 @@ jobs:
           echo "triple=${TRIPLE}" >> "$GITHUB_OUTPUT"
           echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Windows MinGW-w64 native host & NIF
+      - name: Build Windows UCRT64 native host & NIF
         shell: msys2 {0}
         run: make -C c_src/windows all
 

@@ -157,24 +157,40 @@ defmodule Vitro.Layout do
     do: %{}
 
   defp prewarm_text_metrics(root_id, vw, vh, ctx, state) do
-    {queries_rev, _seen} =
-      collect_dirty_text_queries(root_id, vw, vh, vw, vh, true, ctx, state, [], MapSet.new())
+    if skip_prewarm?(root_id, vw, vh, ctx, state) do
+      %{}
+    else
+      {queries_rev, _seen} =
+        collect_dirty_text_queries(root_id, vw, vh, vw, vh, true, ctx, state, [], MapSet.new())
 
-    case :lists.reverse(queries_rev) do
-      [] ->
-        %{}
+      case :lists.reverse(queries_rev) do
+        [] ->
+          %{}
 
-      queries ->
-        results =
-          if ctx.text_cache do
-            Cache.measure_batch(ctx.text_cache, queries)
-          else
-            ctx.measurer.measure_batch(queries)
-          end
+        queries ->
+          results =
+            if ctx.text_cache do
+              Cache.measure_batch(ctx.text_cache, queries)
+            else
+              ctx.measurer.measure_batch(queries)
+            end
 
-        build_premeasured_map(queries, results, %{})
+          build_premeasured_map(queries, results, %{})
+      end
     end
   end
+
+  defp skip_prewarm?(root_id, vw, vh, %{dirty: %MapSet{} = dirty, nodes: nodes}, state) do
+    Map.get(state.constraints, root_id) == {vw, vh} and
+      not Enum.any?(dirty, fn id ->
+        case Map.get(nodes, id) do
+          %{type: :text} -> true
+          _ -> false
+        end
+      end)
+  end
+
+  defp skip_prewarm?(_root_id, _vw, _vh, _ctx, _state), do: false
 
   defp build_premeasured_map([], [], acc), do: acc
 
