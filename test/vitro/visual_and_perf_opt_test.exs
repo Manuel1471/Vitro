@@ -114,7 +114,10 @@ defmodule Vitro.VisualAndPerfOptTest do
       bin = Protocol.encode_batch!(ops)
       assert {:ok, decoded} = Protocol.decode_batch(bin)
       assert length(decoded) == length(ops)
-      assert :ok = NIF.validate_batch(bin)
+
+      if NIF.loaded?() do
+        assert :ok = NIF.validate_batch(bin)
+      end
     end
   end
 

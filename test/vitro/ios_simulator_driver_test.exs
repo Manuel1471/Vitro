@@ -13,11 +13,13 @@ defmodule Vitro.IOSSimulatorDriverTest do
       {:ok, drv} = start_supervised({IOSSimulator, port: port})
       assert :ok = IOSSimulator.subscribe(drv, self())
 
-      # CoreText measurement still works via NIF
-      assert {:ok, [%Result{} = res]} =
-               IOSSimulator.measure_text(drv, [Query.new(text: "iOS TCP", font_size: 15.0)])
+      # CoreText measurement works via NIF when loaded on macOS
+      if Vitro.Driver.MacOS.NIF.loaded?() do
+        assert {:ok, [%Result{} = res]} =
+                 IOSSimulator.measure_text(drv, [Query.new(text: "iOS TCP", font_size: 15.0)])
 
-      assert res.width > 0.0
+        assert res.width > 0.0
+      end
 
       # 1. Apply batch BEFORE simulator client connects -> buffered for replay
       batch1 =
@@ -65,6 +67,7 @@ defmodule Vitro.IOSSimulatorDriverTest do
   end
 
   describe "priv/vitro_macos_host native binary integration" do
+    @tag :macos
     test "accepts headless non-visible window batch over Port {:packet, 4} and exits cleanly on EOF" do
       host_path = Path.join(:code.priv_dir(:vitro) |> to_string(), "vitro_macos_host")
       assert File.regular?(host_path)

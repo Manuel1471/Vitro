@@ -1,6 +1,8 @@
 defmodule Vitro.MacOSNIFTest do
   use ExUnit.Case, async: true
 
+  @moduletag :macos
+
   alias Vitro.Driver.MacOS.NIF
   alias Vitro.Protocol
   alias Vitro.TextMetrics.Query

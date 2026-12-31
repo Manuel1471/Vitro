@@ -107,8 +107,11 @@ defmodule Vitro.PackagerTest do
 
       resources_dir = Path.join(mac_res.bundle_path, "Contents/Resources")
       assert File.dir?(resources_dir)
-      assert File.regular?(Path.join(resources_dir, "vitro_macos_host"))
-      assert File.regular?(Path.join(resources_dir, "vitro_macos_nif.so"))
+
+      if Vitro.Driver.Platform.current_os() == :macos do
+        assert File.regular?(Path.join(resources_dir, "vitro_macos_host"))
+        assert File.regular?(Path.join(resources_dir, "vitro_macos_nif.so"))
+      end
 
       # Linux AppDir
       assert {:ok, lin_res} =

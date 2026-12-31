@@ -77,7 +77,7 @@ jobs:
         run: mix compile --warnings-as-errors
 
       - name: Run test suite
-        run: mix test
+        run: mix test --exclude macos
 
   windows:
     name: Windows (Win32 + DirectWrite/GDI)
@@ -102,10 +102,10 @@ jobs:
             make
 
       - name: Resolve ERTS include directory
-        shell: pwsh
+        shell: bash
         run: |
-          $erts = elixir -e 'IO.puts(Path.join(:code.root_dir(), "erts-#{:erlang.system_info(:version)}/include"))'
-          "ERTS_INCLUDE_DIR=$erts" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          erts=$(erl -noshell -eval 'io:format("~s/erts-~s/include~n", [code:root_dir(), erlang:system_info(version)]), halt().')
+          echo "ERTS_INCLUDE_DIR=$erts" >> "$GITHUB_ENV"
 
       - name: Build Windows native host & NIF
         shell: msys2 {0}
@@ -119,4 +119,4 @@ jobs:
         run: mix compile --warnings-as-errors
 
       - name: Run test suite
-        run: mix test
+        run: mix test --exclude macos

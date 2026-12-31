@@ -313,16 +313,19 @@ defmodule Vitro.RamAndStressTest do
         {:commit_batch, 1}
       ]
 
+      nif_loaded? = NIF.loaded?()
+      measurer = if nif_loaded?, do: NIF, else: Vitro.TextMetrics.MonospaceMeasurer
+
       tasks =
         for task_idx <- 1..20 do
           Task.async(fn ->
             for iter <- 1..100 do
               bin = Protocol.encode_batch!(ops)
-              assert :ok = NIF.validate_batch(bin)
+              if nif_loaded?, do: assert(:ok = NIF.validate_batch(bin))
               assert {:ok, decoded} = Protocol.decode_batch(bin)
               assert length(decoded) == 4
 
-              assert [%Result{} = r1, %Result{} = r2] = NIF.measure_batch(queries)
+              assert [%Result{} = r1, %Result{} = r2] = measurer.measure_batch(queries)
               assert r1.width > 0.0
               assert r2.line_count >= 2
               {task_idx, iter}

@@ -1,6 +1,6 @@
 CC ?= gcc
 PKG_CONFIG ?= pkg-config
-ERTS_INCLUDE_DIR ?= $(shell elixir -e 'IO.puts(Path.join(:code.root_dir(), "erts-\#{:erlang.system_info(:version)}/include"))')
+ERTS_INCLUDE_DIR ?= $(shell erl -noshell -eval 'io:format("~s/erts-~s/include~n", [code:root_dir(), erlang:system_info(version)]), halt().')
 
 PRIV_DIR := ../../priv
 NIF_SO := $(PRIV_DIR)/vitro_linux_nif.so

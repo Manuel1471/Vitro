@@ -1,5 +1,5 @@
 CC ?= x86_64-w64-mingw32-gcc
-ERTS_INCLUDE_DIR ?= $(shell elixir -e 'IO.puts(Path.join(:code.root_dir(), "erts-\#{:erlang.system_info(:version)}/include"))')
+ERTS_INCLUDE_DIR ?= $(shell erl -noshell -eval 'io:format("~s/erts-~s/include~n", [code:root_dir(), erlang:system_info(version)]), halt().')
 
 PRIV_DIR := ../../priv
 NIF_DLL := $(PRIV_DIR)/vitro_windows_nif.dll

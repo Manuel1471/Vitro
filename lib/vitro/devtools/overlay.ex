@@ -245,7 +245,11 @@ defmodule Vitro.DevTools.Overlay do
         color: Theme.color(theme, :text),
         font_family: "monospace",
         font_size: Theme.font_size(theme, :xs),
-        font_weight: :semibold
+        font_weight: :semibold,
+        min_width: 130.0,
+        align: :right,
+        max_lines: 1,
+        flex_shrink: 0.0
       )
     ])
   end

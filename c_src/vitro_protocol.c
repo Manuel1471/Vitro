@@ -517,9 +517,11 @@ int vitro_protocol_encode_event(
         if (text_len > 0U && ev->as.text_changed.text == NULL) {
             return VITRO_ERR_NULL_ARG;
         }
+#if SIZE_MAX <= UINT32_MAX
         if ((size_t)text_len > SIZE_MAX - 9U) {
             return VITRO_ERR_BUFFER_TOO_SMALL;
         }
+#endif
         needed = 9U + (size_t)text_len;
         if (out_cap < needed) {
             *out_len = needed;

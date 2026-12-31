@@ -1,6 +1,8 @@
 defmodule Vitro.MacOSDriverTest do
   use ExUnit.Case, async: true
 
+  @moduletag :macos
+
   alias Vitro.Driver.MacOS
   alias Vitro.Protocol
   alias Vitro.TextMetrics.Cache
