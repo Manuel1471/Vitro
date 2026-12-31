@@ -366,6 +366,35 @@ static void vitro_dispatch_key(
     return YES;
 }
 
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+
+- (BOOL)accessibilityPerformPress {
+    if (self.driver == nil || self.nodeId == 0) {
+        return NO;
+    }
+    NSRect b = self.bounds;
+    float cx = (float)(b.size.width * 0.5);
+    float cy = (float)(b.size.height * 0.5);
+
+    vitro_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = VITRO_EVENT_POINTER_DOWN;
+    ev.node_id = self.nodeId;
+    ev.as.pointer.x = cx;
+    ev.as.pointer.y = cy;
+    ev.as.pointer.button = VITRO_BUTTON_PRIMARY;
+    ev.as.pointer.modifiers = 0;
+    [self.driver emitEvent:&ev];
+
+    ev.type = VITRO_EVENT_POINTER_UP;
+    [self.driver emitEvent:&ev];
+
+    return YES;
+}
+
 - (BOOL)wantsUpdateLayer {
     return YES;
 }
@@ -738,6 +767,11 @@ static void vitro_dispatch_key(
     } else {
         self.stringValue = text;
     }
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -1807,31 +1841,34 @@ static float vitro_read_f32_be(const uint8_t *p) {
     } else if (vitro_key_equals(prop, "a11y_label")) {
         NSString *label = vitro_string_from_val(&prop->value);
         view.accessibilityLabel = label;
-        if (label != nil) {
-            view.accessibilityElement = YES;
-        }
     } else if (vitro_key_equals(prop, "a11y_role")) {
         NSString *roleStr = vitro_string_from_val(&prop->value);
         NSAccessibilityRole role = NSAccessibilityGroupRole;
+        BOOL isLeafElement = NO;
         if ([roleStr isEqualToString:@"button"]) {
             role = NSAccessibilityButtonRole;
+            isLeafElement = YES;
         } else if ([roleStr isEqualToString:@"heading"] || [roleStr isEqualToString:@"text"]) {
             role = NSAccessibilityStaticTextRole;
+            isLeafElement = YES;
         } else if ([roleStr isEqualToString:@"textbox"]) {
             role = NSAccessibilityTextFieldRole;
+            isLeafElement = YES;
         } else if ([roleStr isEqualToString:@"checkbox"]) {
             role = NSAccessibilityCheckBoxRole;
+            isLeafElement = YES;
         } else if ([roleStr isEqualToString:@"list"]) {
             role = NSAccessibilityListRole;
         } else if ([roleStr isEqualToString:@"dialog"]) {
             role = NSAccessibilitySheetRole;
         } else if ([roleStr isEqualToString:@"image"]) {
             role = NSAccessibilityImageRole;
+            isLeafElement = YES;
         } else if ([roleStr isEqualToString:@"scroll_area"]) {
             role = NSAccessibilityScrollAreaRole;
         }
         view.accessibilityRole = role;
-        view.accessibilityElement = YES;
+        view.accessibilityElement = isLeafElement;
     }
 }
 
@@ -1985,11 +2022,22 @@ static float vitro_read_f32_be(const uint8_t *p) {
                     textDirty = YES;
                     alignDirty = YES;
                 } else if (vitro_key_equals(p, "max_lines")) {
+                    NSInteger maxLines = 0;
                     if (p->value.type == VITRO_VAL_INT64 && p->value.as.int64_val > 0) {
-                        tf.maximumNumberOfLines = (NSInteger)p->value.as.int64_val;
-                    } else {
-                        tf.maximumNumberOfLines = 0;
+                        maxLines = (NSInteger)p->value.as.int64_val;
                     }
+                    tf.maximumNumberOfLines = maxLines;
+                    if (maxLines == 1) {
+                        tf.usesSingleLineMode = YES;
+                        tf.cell.wraps = NO;
+                        if (![tf.textOverflow isEqualToString:@"clip"]) {
+                            tf.cell.lineBreakMode = NSLineBreakByTruncatingTail;
+                        }
+                    } else {
+                        tf.usesSingleLineMode = NO;
+                        tf.cell.wraps = YES;
+                    }
+                    textDirty = YES;
                 } else if (vitro_key_equals(p, "selectable")) {
                     tf.selectable = vitro_bool_from_val(&p->value, NO);
                 }
@@ -2146,7 +2194,7 @@ static float vitro_read_f32_be(const uint8_t *p) {
         [(VitroTextField *)entry.view applyTextContentAndAttributes];
     }
 
-    if (alignDirty && entry.primitive == VITRO_PRIM_TEXT &&
+    if ((alignDirty || fontDirty) && entry.primitive == VITRO_PRIM_TEXT &&
         (entry.absW > 0.0 || entry.absH > 0.0)) {
         [self syncFrameForEntry:entry];
     }
@@ -2189,10 +2237,13 @@ static float vitro_read_f32_be(const uint8_t *p) {
     if (entry.primitive == VITRO_PRIM_TEXT) {
         VitroTextField *tf = (VitroTextField *)entry.view;
         if (localW > 0.0) {
+            CGFloat extraW = 4.0 + (tf.tabularNums ? 10.0 : 0.0);
             if (tf.alignment == NSTextAlignmentCenter) {
-                localX -= 2.0;
+                localX -= extraW * 0.5;
+            } else if (tf.alignment == NSTextAlignmentRight) {
+                localX -= extraW;
             }
-            localW += 4.0;
+            localW += extraW;
         }
         if (localH > 0.0) {
             if (tf.alignment == NSTextAlignmentCenter) {

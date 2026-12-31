@@ -550,6 +550,8 @@ defmodule VitroShowcaseApp do
                 border_color:
                   if(active?, do: Theme.color(theme, :primary), else: {:rgba, 0, 0, 0, 0}),
                 background_color: if(active?, do: accent_soft, else: {:rgba, 0, 0, 0, 0}),
+                a11y_role: :button,
+                a11y_label: label,
                 on_click: {:select_tab, id}
               ],
               [
@@ -635,6 +637,8 @@ defmodule VitroShowcaseApp do
           padding: {8.0, 16.0},
           flex_shrink: 0.0,
           animate_ms: 120,
+          a11y_role: :button,
+          a11y_label: if(state.devtools_open, do: "Hide DevTools", else: "DevTools"),
           on_click: :toggle_devtools,
           theme: theme
         )
@@ -1837,6 +1841,10 @@ defmodule VitroShowcaseApp do
           key: {id, :val},
           font_size: 12.0,
           tabular_nums: true,
+          min_width: 145.0,
+          align: :right,
+          max_lines: 1,
+          flex_shrink: 0.0,
           color: Theme.color(theme, :text_muted)
         )
       ]),

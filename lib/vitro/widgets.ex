@@ -41,7 +41,9 @@ defmodule Vitro.Widgets do
       border_color: border_color,
       border_width: border_width,
       border_radius: Theme.radius(theme, :md),
-      opacity: if(disabled?, do: 0.55, else: 1.0)
+      opacity: if(disabled?, do: 0.55, else: 1.0),
+      a11y_role: :button,
+      a11y_label: label
     }
 
     container_opts =
