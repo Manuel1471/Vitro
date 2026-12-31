@@ -207,9 +207,16 @@ defmodule VitroShowcaseApp do
 
   alias Vitro.Async
   alias Vitro.Canvas
+  alias Vitro.Channel
+  alias Vitro.Channel.Transport
   alias Vitro.DevTools.Overlay
   alias Vitro.DevTools.Profiler
   alias Vitro.Form
+  alias Vitro.Plugins.Biometrics
+  alias Vitro.Plugins.DeviceInfo
+  alias Vitro.Plugins.Haptics
+  alias Vitro.Plugins.SecureStorage
+  alias Vitro.Plugins.Share
   alias Vitro.Store
   alias Vitro.Telemetry
   alias Vitro.Theme
@@ -348,6 +355,8 @@ defmodule VitroShowcaseApp do
         _ -> "default"
       end
 
+    {plugin_transport, plugin_channel} = start_plugin_channel()
+
     %{
       viewport: viewport,
       active_tab: active_tab,
@@ -385,6 +394,11 @@ defmodule VitroShowcaseApp do
       store_path: store_path,
       scratchpad: scratchpad,
       scratchpad_status: "Synced with Vitro.Store",
+      plugin_transport: plugin_transport,
+      plugin_channel: plugin_channel,
+      plugin_log: "Ready — tap any plugin",
+      plugin_calls: 0,
+      vault_status: "Empty",
       # Tab 5: 60 FPS GPU Stress Lab
       stress_running: stress_running,
       stress_timer_ref: stress_timer_ref,
@@ -1409,7 +1423,8 @@ defmodule VitroShowcaseApp do
               ]
             )
           ]
-        )
+        ),
+        render_native_plugins_card(state, theme, mobile?)
       ]
     )
   end
@@ -2365,6 +2380,131 @@ defmodule VitroShowcaseApp do
     )
   end
 
+  defp render_native_plugins_card(state, theme, mobile?) do
+    button_specs = [
+      {:plugin_device_info, "Device Info", :secondary},
+      {:plugin_haptic, "Haptic Tap", :secondary},
+      {:plugin_secret_put, "Save Secret", :primary},
+      {:plugin_secret_get, "Read Secret", :secondary},
+      {:plugin_biometrics, "Biometrics", :secondary},
+      {:plugin_share, "Share", :secondary},
+      {:plugin_emit_event, "Emit Event", :primary}
+    ]
+
+    buttons =
+      Enum.map(button_specs, fn {tag, label, variant} ->
+        Widgets.button(label,
+          key: {:plugin_btn, tag},
+          variant: variant,
+          padding: if(mobile?, do: {6.0, 10.0}, else: {6.0, 12.0}),
+          flex_grow: if(mobile?, do: 1.0, else: 0.0),
+          flex_shrink: 0.0,
+          animate_ms: 120,
+          a11y_role: :button,
+          a11y_label: label,
+          on_click: tag,
+          theme: theme
+        )
+      end)
+
+    button_rows =
+      if mobile? do
+        buttons
+        |> Enum.chunk_every(2)
+        |> Enum.with_index()
+        |> Enum.map(fn {chunk, idx} ->
+          row(
+            [key: {:plugins_btn_row_m, idx}, width: {:percent, 100.0}, gap: 6.0, flex_shrink: 0.0],
+            chunk
+          )
+        end)
+      else
+        {top_row, bottom_row} = Enum.split(buttons, 4)
+
+        [
+          row([key: :plugins_btn_row_1, gap: 8.0, align: :center, flex_shrink: 0.0], top_row),
+          row([key: :plugins_btn_row_2, gap: 8.0, align: :center, flex_shrink: 0.0], bottom_row)
+        ]
+      end
+
+    Widgets.card(
+      [
+        key: :native_plugins_card,
+        padding: if(mobile?, do: 12.0, else: 10.0),
+        gap: if(mobile?, do: 8.0, else: 6.0),
+        flex_shrink: 0.0,
+        theme: theme
+      ],
+      [
+        row(
+          [
+            key: :plugins_hdr,
+            align: :center,
+            justify: :space_between,
+            gap: 8.0,
+            flex_shrink: 0.0
+          ],
+          [
+            text("Native Plugins (Vitro.Channel)",
+              key: :plugins_lab_title,
+              font_size: if(mobile?, do: 13.0, else: 14.0),
+              font_weight: :semibold,
+              flex_shrink: 1.0,
+              color: Theme.color(theme, :text),
+              max_lines: 1,
+              text_overflow: :ellipsis
+            ),
+            Widgets.badge("Vault: #{state.vault_status}",
+              key: :plugins_vault_badge,
+              variant: if(state.vault_status == "Saved", do: :success, else: :secondary),
+              flex_shrink: 0.0,
+              theme: theme
+            )
+          ]
+        )
+      ] ++
+        button_rows ++
+        [
+          box(
+            [
+              key: :plugins_log_box,
+              width: {:percent, 100.0},
+              padding: {6.0, 10.0},
+              gap: 8.0,
+              direction: :row,
+              align: :center,
+              justify: :space_between,
+              flex_shrink: 0.0,
+              border_radius: 8.0,
+              border_width: 1.0,
+              border_color: Theme.color(theme, :border),
+              background_color: Theme.color(theme, :background)
+            ],
+            [
+              text(state.plugin_log,
+                key: :plugins_log_text,
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                font_family: "monospace",
+                font_size: 11.0,
+                max_lines: 2,
+                text_overflow: :ellipsis,
+                color: Theme.color(theme, :text)
+              ),
+              text("Calls: #{state.plugin_calls}",
+                key: :plugins_calls_text,
+                font_size: 11.0,
+                font_weight: :semibold,
+                tabular_nums: true,
+                flex_shrink: 0.0,
+                color: Theme.color(theme, :primary)
+              )
+            ]
+          )
+        ]
+    )
+  end
+
   ## Events & Lifecycle
 
   @impl true
@@ -2553,6 +2693,86 @@ defmodule VitroShowcaseApp do
     %{state | scratchpad: "", scratchpad_status: "Cleared"}
   end
 
+  def handle_event(:plugin_device_info, _event, state) do
+    log =
+      case DeviceInfo.info(state.plugin_channel) do
+        {:ok, info} ->
+          "DeviceInfo: #{info.os} (#{info.platform}/#{info.arch}, #{info.locale}, dark=#{info.dark_mode})"
+
+        {:error, reason} ->
+          "DeviceInfo error: #{inspect(reason)}"
+      end
+
+    %{state | plugin_calls: state.plugin_calls + 1, plugin_log: log}
+  end
+
+  def handle_event(:plugin_haptic, _event, state) do
+    log =
+      case Haptics.impact(state.plugin_channel, :medium) do
+        :ok -> "Haptics: impact(:medium) triggered"
+        {:error, reason} -> "Haptics error: #{inspect(reason)}"
+      end
+
+    %{state | plugin_calls: state.plugin_calls + 1, plugin_log: log}
+  end
+
+  def handle_event(:plugin_secret_put, _event, state) do
+    {vault_status, log} =
+      case SecureStorage.put(state.plugin_channel, "api_token", "vtr_live_9821") do
+        :ok -> {"Saved", "SecureStorage: saved api_token"}
+        {:error, reason} -> {state.vault_status, "SecureStorage put error: #{inspect(reason)}"}
+      end
+
+    %{state | plugin_calls: state.plugin_calls + 1, vault_status: vault_status, plugin_log: log}
+  end
+
+  def handle_event(:plugin_secret_get, _event, state) do
+    {vault_status, log} =
+      case SecureStorage.get(state.plugin_channel, "api_token") do
+        {:ok, val} -> {"Saved", "SecureStorage: api_token = #{inspect(val)}"}
+        {:error, :not_found} -> {"Empty", "SecureStorage: api_token not found (Empty)"}
+        {:error, reason} -> {state.vault_status, "SecureStorage get error: #{inspect(reason)}"}
+      end
+
+    %{state | plugin_calls: state.plugin_calls + 1, vault_status: vault_status, plugin_log: log}
+  end
+
+  def handle_event(:plugin_biometrics, _event, state) do
+    log =
+      case Biometrics.authenticate(state.plugin_channel, "Unlock Vitro Vault") do
+        {:ok, :authenticated} -> "Biometrics: authenticated (Unlock Vitro Vault)"
+        {:error, reason} -> "Biometrics: #{inspect(reason)}"
+      end
+
+    %{state | plugin_calls: state.plugin_calls + 1, plugin_log: log}
+  end
+
+  def handle_event(:plugin_share, _event, state) do
+    log =
+      case Share.share_text(state.plugin_channel, "Built with Vitro!") do
+        :ok -> ~s(Share: shared "Built with Vitro!")
+        {:error, reason} -> "Share error: #{inspect(reason)}"
+      end
+
+    %{state | plugin_calls: state.plugin_calls + 1, plugin_log: log}
+  end
+
+  def handle_event(:plugin_emit_event, _event, state) do
+    :ok =
+      Transport.Memory.emit_event(
+        state.plugin_transport,
+        "biometrics",
+        "state_changed",
+        %{"enrolled" => true}
+      )
+
+    %{
+      state
+      | plugin_calls: state.plugin_calls + 1,
+        plugin_log: "Emitted biometrics.state_changed"
+    }
+  end
+
   def handle_event(:toggle_stress, _event, state) do
     cancel_stress_timer(state.stress_timer_ref)
 
@@ -2656,6 +2876,13 @@ defmodule VitroShowcaseApp do
     else
       state
     end
+  end
+
+  def handle_info({:vitro_channel_event, plugin, event_name, payload}, state) do
+    %{
+      state
+      | plugin_log: "Event #{plugin}.#{event_name}: #{inspect(payload)}"
+    }
   end
 
   def handle_info(_msg, state), do: state
@@ -3139,6 +3366,21 @@ defmodule VitroShowcaseApp do
       %{total_us: 0, reconcile_us: 0, layout_us: 0, encode_us: 0, driver_us: 0}
   end
 
+  defp start_plugin_channel do
+    handlers = %{
+      Haptics.plugin_name() => Haptics.memory_handler(),
+      SecureStorage.plugin_name() => SecureStorage.memory_handler(),
+      Biometrics.plugin_name() => Biometrics.memory_handler(),
+      Share.plugin_name() => Share.memory_handler(),
+      DeviceInfo.plugin_name() => DeviceInfo.memory_handler()
+    }
+
+    {:ok, transport} = Transport.Memory.start_link(handlers: handlers)
+    {:ok, channel} = Channel.start_link(transport: transport)
+    :ok = Channel.subscribe(channel, "biometrics", "state_changed", self())
+    {transport, channel}
+  end
+
   defp start_store(nil) do
     {:ok, pid} = Store.start_link([])
     pid
@@ -3223,7 +3465,7 @@ defmodule VitroShowcaseApp do
 
   defp mobile_content_height(:live), do: 816.0
   defp mobile_content_height(:form), do: 1200.0
-  defp mobile_content_height(:otp), do: 580.0
+  defp mobile_content_height(:otp), do: 780.0
   defp mobile_content_height(:stress), do: 720.0
   defp mobile_content_height(_), do: 580.0
 
