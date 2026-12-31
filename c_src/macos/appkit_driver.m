@@ -323,7 +323,7 @@ static void vitro_dispatch_key(
 
 /* --- Custom Views --- */
 
-@interface VitroFlippedView : NSView <NSDraggingDestination>
+@interface VitroFlippedView : NSView <NSDraggingDestination, NSAccessibilityButton>
 @property (nonatomic, assign) uint32_t nodeId;
 @property (nonatomic, weak) VitroAppKitDriver *driver;
 @property (nonatomic, strong, nullable) NSColor *bgColor;
@@ -343,6 +343,9 @@ static void vitro_dispatch_key(
 @property (nonatomic, assign) BOOL isHovered;
 @property (nonatomic, assign) BOOL isPressed;
 @property (nonatomic, strong, nullable) NSTrackingArea *hoverTrackingArea;
+@property (nonatomic, assign) BOOL vitroA11yInteractive;
+@property (nonatomic, copy, nullable) NSString *vitroA11yLabel;
+@property (nonatomic, copy, nullable) NSAccessibilityRole vitroA11yRole;
 - (void)applyVibrancyStyle:(NSString * _Nullable)style;
 - (void)applyBackgroundGradient:(NSString * _Nullable)spec;
 @end
@@ -369,6 +372,30 @@ static void vitro_dispatch_key(
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     (void)event;
     return YES;
+}
+
+- (BOOL)isAccessibilityElement {
+    return self.vitroA11yInteractive;
+}
+
+- (NSAccessibilityRole)accessibilityRole {
+    return self.vitroA11yRole ?: NSAccessibilityGroupRole;
+}
+
+- (nullable NSString *)accessibilityLabel {
+    return self.vitroA11yLabel ?: [super accessibilityLabel];
+}
+
+- (nullable NSString *)accessibilityTitle {
+    return self.vitroA11yLabel ?: [super accessibilityTitle];
+}
+
+- (BOOL)isAccessibilityEnabled {
+    return YES;
+}
+
+- (nullable NSArray *)accessibilityChildren {
+    return self.vitroA11yInteractive ? @[] : [super accessibilityChildren];
 }
 
 - (BOOL)accessibilityPerformPress {
@@ -441,6 +468,7 @@ static void vitro_dispatch_key(
         vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         vev.state = NSVisualEffectStateFollowsWindowActiveState;
         vev.wantsLayer = YES;
+        vev.accessibilityElement = NO;
         self.vibrancyView = vev;
         if (self.subviews.count > 0) {
             [self addSubview:vev positioned:NSWindowBelow relativeTo:self.subviews.firstObject];
@@ -1598,6 +1626,8 @@ static float vitro_read_f32_be(const uint8_t *p) {
             root.nodeId = nodeId;
             root.driver = self;
             root.bgColor = [NSColor whiteColor];
+            root.vitroA11yInteractive = NO;
+            root.vitroA11yRole = NSAccessibilityGroupRole;
             win.contentView = root;
 
             VitroWindowDelegate *del = [[VitroWindowDelegate alloc] init];
@@ -1840,6 +1870,9 @@ static float vitro_read_f32_be(const uint8_t *p) {
         }
     } else if (vitro_key_equals(prop, "a11y_label")) {
         NSString *label = vitro_string_from_val(&prop->value);
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            ((VitroFlippedView *)view).vitroA11yLabel = label;
+        }
         view.accessibilityLabel = label;
     } else if (vitro_key_equals(prop, "a11y_role")) {
         NSString *roleStr = vitro_string_from_val(&prop->value);
@@ -1867,8 +1900,14 @@ static float vitro_read_f32_be(const uint8_t *p) {
         } else if ([roleStr isEqualToString:@"scroll_area"]) {
             role = NSAccessibilityScrollAreaRole;
         }
-        view.accessibilityRole = role;
-        view.accessibilityElement = isLeafElement;
+        if ([view isKindOfClass:[VitroFlippedView class]]) {
+            VitroFlippedView *fv = (VitroFlippedView *)view;
+            fv.vitroA11yRole = role;
+            fv.vitroA11yInteractive = (role == NSAccessibilityButtonRole || role == NSAccessibilityCheckBoxRole);
+        } else {
+            view.accessibilityRole = role;
+            view.accessibilityElement = isLeafElement;
+        }
     }
 }
 
