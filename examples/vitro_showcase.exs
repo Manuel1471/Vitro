@@ -205,6 +205,7 @@ defmodule VitroShowcaseApp do
 
   import Vitro.UI
 
+  alias Vitro.Accessibility
   alias Vitro.Async
   alias Vitro.Canvas
   alias Vitro.Channel
@@ -533,7 +534,7 @@ defmodule VitroShowcaseApp do
                 font_size: 20.0,
                 font_weight: :bold,
                 align: :center,
-                color: {:rgba, 255, 255, 255, 255}
+                color: Theme.color(theme, :primary_text)
               )
             ]
           ),
@@ -773,7 +774,7 @@ defmodule VitroShowcaseApp do
                     font_size: 16.0,
                     font_weight: :bold,
                     align: :center,
-                    color: {:rgba, 255, 255, 255, 255}
+                    color: Theme.color(theme, :primary_text)
                   )
                 ]
               ),
@@ -1257,7 +1258,7 @@ defmodule VitroShowcaseApp do
     form_card = render_form_card(state, theme, mobile?)
     identity_card = render_identity_card(state, theme, mobile?)
     pickers_row = render_pickers_section(state, theme, mobile?)
-    rich_card = render_rich_text_card(state, theme)
+    rich_card = render_rich_text_card(state, theme, mobile?)
 
     children =
       if mobile? do
@@ -1280,7 +1281,7 @@ defmodule VitroShowcaseApp do
         key: :form_tab,
         flex_grow: if(mobile?, do: 0.0, else: 1.0),
         flex_shrink: if(mobile?, do: 0.0, else: 1.0),
-        gap: 12.0
+        gap: if(mobile?, do: 12.0, else: 8.0)
       ],
       children
     )
@@ -1928,7 +1929,7 @@ defmodule VitroShowcaseApp do
 
   defp render_form_card(state, theme, mobile?) do
     valid? = Form.valid?(state.form)
-    input_h = if(mobile?, do: 36.0, else: 34.0)
+    input_h = if(mobile?, do: 36.0, else: 30.0)
 
     fields_nodes =
       if mobile? do
@@ -1988,7 +1989,7 @@ defmodule VitroShowcaseApp do
           key: :form_submit_btn,
           variant: :primary,
           min_width: 176.0,
-          padding: {8.0, 18.0},
+          padding: if(mobile?, do: {8.0, 18.0}, else: {6.0, 16.0}),
           flex_shrink: 0.0,
           animate_ms: 120,
           on_click: :submit_form,
@@ -1998,7 +1999,7 @@ defmodule VitroShowcaseApp do
           key: :form_reset_btn,
           variant: :secondary,
           min_width: 124.0,
-          padding: {8.0, 16.0},
+          padding: if(mobile?, do: {8.0, 16.0}, else: {6.0, 14.0}),
           flex_shrink: 0.0,
           animate_ms: 120,
           on_click: :reset_form,
@@ -2010,8 +2011,8 @@ defmodule VitroShowcaseApp do
     Widgets.card(
       [
         key: :validated_form_card,
-        padding: if(mobile?, do: 14.0, else: 10.0),
-        gap: if(mobile?, do: 10.0, else: 8.0),
+        padding: if(mobile?, do: 14.0, else: {10.0, 14.0}),
+        gap: if(mobile?, do: 10.0, else: 6.0),
         flex_shrink: 0.0,
         theme: theme
       ],
@@ -2123,6 +2124,8 @@ defmodule VitroShowcaseApp do
           key: :showcase_date_picker,
           year: state.calendar_year,
           month: state.calendar_month,
+          cell_height: if(mobile?, do: 28.0, else: 26.0),
+          padding: if(mobile?, do: 12.0, else: {10.0, 14.0}),
           on_prev_month: :prev_month,
           on_next_month: :next_month,
           on_select: :select_date,
@@ -2144,6 +2147,7 @@ defmodule VitroShowcaseApp do
           key: :showcase_color_picker,
           presets: @accent_presets,
           bar_width: if(mobile?, do: 150.0, else: 220.0),
+          padding: if(mobile?, do: 12.0, else: {10.0, 14.0}),
           on_select: :select_accent,
           theme: theme
         )
@@ -2297,7 +2301,7 @@ defmodule VitroShowcaseApp do
     Widgets.card(
       [
         key: :app_identity_card,
-        padding: if(mobile?, do: 12.0, else: 10.0),
+        padding: if(mobile?, do: 12.0, else: {10.0, 14.0}),
         gap: if(mobile?, do: 8.0, else: 6.0),
         flex_grow: if(mobile?, do: 0.0, else: 1.0),
         flex_shrink: 0.0,
@@ -2334,11 +2338,11 @@ defmodule VitroShowcaseApp do
     )
   end
 
-  defp render_rich_text_card(state, theme) do
+  defp render_rich_text_card(state, theme, mobile?) do
     Widgets.card(
       [
         key: :rich_text_card,
-        padding: 12.0,
+        padding: if(mobile?, do: 12.0, else: {10.0, 14.0}),
         gap: 6.0,
         flex_grow: 1.0,
         flex_shrink: 0.0,
@@ -3260,6 +3264,7 @@ defmodule VitroShowcaseApp do
 
   defp build_theme(mode, {:rgba, r, g, b, _a} = primary) do
     base = Theme.for_mode(mode)
+    primary_text = contrast_text_for(primary)
 
     palette_overrides =
       case mode do
@@ -3272,12 +3277,14 @@ defmodule VitroShowcaseApp do
             text: {:rgba, 248, 250, 252, 255},
             text_muted: {:rgba, 148, 163, 184, 255},
             primary: primary,
+            primary_text: primary_text,
             focus_ring: primary
           }
 
         :light ->
           %{
             primary: primary,
+            primary_text: primary_text,
             focus_ring: primary
           }
       end
@@ -3285,6 +3292,17 @@ defmodule VitroShowcaseApp do
     theme = Theme.merge(base, colors: palette_overrides)
     accent_soft = {:rgba, r, g, b, 38}
     {theme, accent_soft}
+  end
+
+  defp contrast_text_for(bg) do
+    dark_slate = {:rgba, 11, 17, 32, 255}
+    white = {:rgba, 255, 255, 255, 255}
+
+    if Accessibility.contrast_ratio(dark_slate, bg) >= Accessibility.contrast_ratio(white, bg) do
+      dark_slate
+    else
+      white
+    end
   end
 
   defp secondary_gradient_stop({:rgba, r, g, b, a}) do

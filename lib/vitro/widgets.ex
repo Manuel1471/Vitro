@@ -9,6 +9,7 @@ defmodule Vitro.Widgets do
   and `Vitro.Protocol`.
   """
 
+  alias Vitro.Accessibility
   alias Vitro.Node
   alias Vitro.Theme
   alias Vitro.UI
@@ -892,7 +893,7 @@ defmodule Vitro.Widgets do
 
   defp button_colors(theme, :primary) do
     primary = Theme.color(theme, :primary)
-    {primary, Theme.color(theme, :primary_text), primary, 0.0}
+    {primary, contrast_fg(primary, theme), primary, 0.0}
   end
 
   defp button_colors(theme, :secondary) do
@@ -902,7 +903,7 @@ defmodule Vitro.Widgets do
 
   defp button_colors(theme, :danger) do
     danger = Theme.color(theme, :danger)
-    {danger, Theme.color(theme, :primary_text), danger, 0.0}
+    {danger, contrast_fg(danger, theme), danger, 0.0}
   end
 
   defp button_colors(theme, :ghost) do
@@ -911,22 +912,47 @@ defmodule Vitro.Widgets do
 
   defp button_colors(theme, _other), do: button_colors(theme, :primary)
 
-  defp badge_colors(theme, :primary),
-    do: {Theme.color(theme, :primary), Theme.color(theme, :primary_text)}
+  defp badge_colors(theme, :primary) do
+    primary = Theme.color(theme, :primary)
+    {primary, contrast_fg(primary, theme)}
+  end
 
   defp badge_colors(theme, :secondary),
     do: {Theme.color(theme, :surface_alt), Theme.color(theme, :text)}
 
-  defp badge_colors(theme, :danger),
-    do: {Theme.color(theme, :danger), Theme.color(theme, :primary_text)}
+  defp badge_colors(theme, :danger) do
+    danger = Theme.color(theme, :danger)
+    {danger, contrast_fg(danger, theme)}
+  end
 
-  defp badge_colors(theme, :success),
-    do: {Theme.color(theme, :success), Theme.color(theme, :primary_text)}
+  defp badge_colors(theme, :success) do
+    success = Theme.color(theme, :success)
+    {success, contrast_fg(success, theme)}
+  end
 
-  defp badge_colors(theme, :warning),
-    do: {Theme.color(theme, :warning), Theme.color(theme, :primary_text)}
+  defp badge_colors(theme, :warning) do
+    warning = Theme.color(theme, :warning)
+    {warning, contrast_fg(warning, theme)}
+  end
 
   defp badge_colors(theme, _other), do: badge_colors(theme, :primary)
+
+  defp contrast_fg(bg, theme) do
+    primary_text = Theme.color(theme, :primary_text)
+
+    if Accessibility.wcag_aa?(primary_text, bg) do
+      primary_text
+    else
+      dark = {:rgba, 11, 17, 32, 255}
+      light = {:rgba, 255, 255, 255, 255}
+
+      if Accessibility.contrast_ratio(dark, bg) >= Accessibility.contrast_ratio(light, bg) do
+        dark
+      else
+        light
+      end
+    end
+  end
 
   defp resolve_item_callback(nil, _item_id), do: nil
   defp resolve_item_callback(fun, item_id) when is_function(fun, 1), do: fun.(item_id)
