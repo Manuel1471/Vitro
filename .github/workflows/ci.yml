@@ -68,7 +68,7 @@ jobs:
       - name: Run C ASan/UBSan protocol tests & fuzzer
         run: |
           sudo apt-get install -y clang
-          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -Ic_src -o priv/test_protocol c_src/test_protocol.c c_src/vitro_protocol.c -lm && ./priv/test_protocol && rm -f priv/test_protocol
+          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -Ic_src -o priv/test_protocol c_src/test_protocol.c c_src/vitro_protocol.c c_src/vitro_plugin.c -lm -lpthread && ./priv/test_protocol && rm -f priv/test_protocol
 
       - name: Check formatting
         run: mix format --check-formatted
